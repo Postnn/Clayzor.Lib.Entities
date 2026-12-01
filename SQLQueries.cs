@@ -816,7 +816,7 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     public const string SELECT_ЛицоПоИдентификатору = @"
 SELECT КодЛица, -- идентификатор лица
        Кличка   -- отображаемое название
-FROM vwЛица
+FROM [Справочники].dbo.vwЛица
 WHERE КодЛица = @Id";
 
     /// <summary>Поиск рабочих расположений. Параметры: Search, LimitPlusOne.</summary>
@@ -846,7 +846,7 @@ SELECT TOP (@LimitPlusOne)
        T0.ДатаДокумента      -- дата документа
 FROM vwДокументы T0
 WHERE (@Search = '' OR T0.НазваниеДокумента LIKE '%' + @Search + '%' OR T0.НомерДокумента LIKE '%' + @Search + '%')
-  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM vwЛицаДокументов P WHERE P.КодДокумента = T0.КодДокумента AND P.КодЛица = @PersonId))
+  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM [Справочники].dbo.vwЛицаДокументов P WHERE P.КодДокумента = T0.КодДокумента AND P.КодЛица = @PersonId))
   AND (@DocumentTypeId IS NULL OR T0.КодТипаДокумента = @DocumentTypeId)
 ORDER BY T0.ДатаДокумента DESC, T0.КодДокумента DESC";
 
@@ -873,7 +873,7 @@ ORDER BY D.КодДокумента DESC";
     /// <summary>Уникальные лица документа, кроме владельца. Параметры: DocumentId, OwnerId.</summary>
     public const string SELECT_ПоставщикиДокумента = @"
 SELECT DISTINCT КодЛица -- идентификатор лица документа
-FROM vwЛицаДокументов
+FROM [Справочники].dbo.vwЛицаДокументов
 WHERE КодДокумента = @DocumentId
   AND КодЛица <> @OwnerId";
 
@@ -1921,7 +1921,7 @@ SELECT TOP (@LimitPlusOne)
        КодДокумента, -- идентификатор договора
        Исполнитель + ' - ' + Заказчик + ISNULL(' №' + NULLIF(НомерДокумента, ''), '') AS ДоговорНазвание, -- название
        КодЛицаЗаказчика, -- заказчик
-       COALESCE((SELECT P.ТипЛица FROM vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
+       COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
 FROM ДоговорыСвязи
 WHERE Сотовая = 1
   AND РаботаЗавершена = 0
@@ -1934,7 +1934,7 @@ ORDER BY Исполнитель, Заказчик, НомерДокумента"
 SELECT КодДокумента, -- идентификатор договора
        Исполнитель + ' - ' + Заказчик + ISNULL(' №' + NULLIF(НомерДокумента, ''), '') AS ДоговорНазвание, -- название
        КодЛицаЗаказчика, -- заказчик
-       COALESCE((SELECT P.ТипЛица FROM vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
+       COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
 FROM ДоговорыСвязи
 WHERE Сотовая = 1
   AND КодДокумента = @Id";
@@ -2002,7 +2002,7 @@ ORDER BY T0.Компания DESC, T0.Лицо";
 SELECT CASE
     WHEN D.КодДокумента IS NULL THEN -1 -- договор не найден
     WHEN @PersonId = D.КодЛицаЗаказчика
-         AND COALESCE((SELECT P.ТипЛица FROM vwЛица P WHERE P.КодЛица = D.КодЛицаЗаказчика), 1) = 2 THEN 1 -- физлицо-заказчик
+         AND COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = D.КодЛицаЗаказчика), 1) = 2 THEN 1 -- физлицо-заказчик
     WHEN @PersonId = D.КодЛицаЗаказчика AND EXISTS (
         SELECT 1 FROM vwSIMКарты S
         WHERE S.КодДоговора = D.КодДокумента
@@ -2924,7 +2924,7 @@ SELECT TOP (@LimitPlusOne)
 FROM vwДокументы D
 WHERE D.КодТипаДокумента IN (2079, 2145, 2070, 2071)
   AND (@Search = '' OR D.НазваниеДокумента LIKE '%' + @Search + '%' OR D.НомерДокумента LIKE '%' + @Search + '%')
-  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM vwЛицаДокументов P
+  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM [Справочники].dbo.vwЛицаДокументов P
        WHERE P.КодДокумента = D.КодДокумента AND P.КодЛица = @PersonId))
 ORDER BY D.ДатаДокумента DESC, D.КодДокумента DESC";
 
@@ -2942,7 +2942,7 @@ WHERE (D.КодТипаДокумента IN (2145, 2070)
                   WHERE Parent.КодТипаДокумента IN (2079, 2338)
                     AND Parent.L <= DT.L AND Parent.R >= DT.R))
   AND (@Search = '' OR D.НазваниеДокумента LIKE '%' + @Search + '%' OR D.НомерДокумента LIKE '%' + @Search + '%')
-  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM vwЛицаДокументов P
+  AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM [Справочники].dbo.vwЛицаДокументов P
        WHERE P.КодДокумента = D.КодДокумента AND P.КодЛица = @PersonId))
 ORDER BY D.ДатаДокумента DESC, D.КодДокумента DESC";
 
