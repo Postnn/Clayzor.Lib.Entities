@@ -1915,13 +1915,13 @@ WHERE КодОборудования = @EquipmentId";
   AND CONVERT(varbinary(16), CONVERT(nvarchar(8), PUK)) = CONVERT(varbinary(16), @ИсходныйPUK)
   AND CONVERT(varbinary(16), CONVERT(nvarchar(8), PUK2)) = CONVERT(varbinary(16), @ИсходныйPUK2);";
 
-    /// <summary>Незавершённые договоры мобильной связи. Параметры: Search, LimitPlusOne.</summary>
+    /// <summary>Незавершённые договоры мобильной связи. {0} — сервер из DS_resource. Параметры: Search, LimitPlusOne.</summary>
     public const string SELECT_ДоговорыМобильнойСвязи = @"
 SELECT TOP (@LimitPlusOne)
        КодДокумента, -- идентификатор договора
        Исполнитель + ' - ' + Заказчик + ISNULL(' №' + NULLIF(НомерДокумента, ''), '') AS ДоговорНазвание, -- название
        КодЛицаЗаказчика, -- заказчик
-       COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
+       COALESCE((SELECT P.ТипЛица FROM {0}.[Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
 FROM ДоговорыСвязи
 WHERE Сотовая = 1
   AND РаботаЗавершена = 0
@@ -1929,12 +1929,12 @@ WHERE Сотовая = 1
        OR НомерДокумента LIKE '%' + @Search + '%')
 ORDER BY Исполнитель, Заказчик, НомерДокумента";
 
-    /// <summary>Договор мобильной связи по идентификатору. Параметр: Id.</summary>
+    /// <summary>Договор мобильной связи по идентификатору. {0} — сервер из DS_resource. Параметр: Id.</summary>
     public const string SELECT_ДоговорМобильнойСвязиПоИдентификатору = @"
 SELECT КодДокумента, -- идентификатор договора
        Исполнитель + ' - ' + Заказчик + ISNULL(' №' + NULLIF(НомерДокумента, ''), '') AS ДоговорНазвание, -- название
        КодЛицаЗаказчика, -- заказчик
-       COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
+       COALESCE((SELECT P.ТипЛица FROM {0}.[Справочники].dbo.vwЛица P WHERE P.КодЛица = ДоговорыСвязи.КодЛицаЗаказчика), 1) AS ТипЛицаЗаказчика -- фактический тип лица заказчика
 FROM ДоговорыСвязи
 WHERE Сотовая = 1
   AND КодДокумента = @Id";
@@ -1985,7 +1985,7 @@ FROM (
 WHERE @Search = '' OR T0.Лицо LIKE '%' + @Search + '%'
 ORDER BY T0.Компания DESC, T0.Лицо";
 
-    /// <summary>Read-only предупреждение ПДн. Параметры: EquipmentId, ContractId, PersonId, TechnicalTariffs, BusinessToday.</summary>
+    /// <summary>Read-only предупреждение ПДн. {0} — сервер из DS_resource. Параметры: EquipmentId, ContractId, PersonId, TechnicalTariffs, BusinessToday.</summary>
     public const string SELECT_ЛицоПерсональныхДанныхСоответствие = @"
 ;WITH ТарифныеПланы(КодТипаДопУслугиСотОператора) AS (
     SELECT word -- шаблон технического тарифа
@@ -2002,7 +2002,7 @@ ORDER BY T0.Компания DESC, T0.Лицо";
 SELECT CASE
     WHEN D.КодДокумента IS NULL THEN -1 -- договор не найден
     WHEN @PersonId = D.КодЛицаЗаказчика
-         AND COALESCE((SELECT P.ТипЛица FROM [Справочники].dbo.vwЛица P WHERE P.КодЛица = D.КодЛицаЗаказчика), 1) = 2 THEN 1 -- физлицо-заказчик
+         AND COALESCE((SELECT P.ТипЛица FROM {0}.[Справочники].dbo.vwЛица P WHERE P.КодЛица = D.КодЛицаЗаказчика), 1) = 2 THEN 1 -- физлицо-заказчик
     WHEN @PersonId = D.КодЛицаЗаказчика AND EXISTS (
         SELECT 1 FROM vwSIMКарты S
         WHERE S.КодДоговора = D.КодДокумента
@@ -2649,7 +2649,7 @@ INSERT ОборудованиеБухУчета (
 VALUES (@КодОборудования, @КодЛица, @Материал, @КодЛицаАрендатора, @ИнвентарныйНомер,
         @От, @КодДокументаПоступления, @До, @КодДокументаСписания, @Примечания)";
 
-    /// <summary>Атомарно обновляет существующую запись бухучёта по ID, оборудованию, версии, правам обоих владельцев и доступности документов.</summary>
+    /// <summary>Атомарно обновляет существующую запись бухучёта по ID, оборудованию, версии, правам обоих владельцев и доступности документов. {1} — сервер из DS_doc.</summary>
     public const string UPDATE_ID_ОборудованиеБухУчета = @"
 SET NOCOUNT ON;
 BEGIN TRY
@@ -2675,9 +2675,9 @@ BEGIN TRY
                         AND КодЛица IN (0, @КодЛица))
     BEGIN ROLLBACK TRANSACTION; SELECT 3; RETURN; END; -- нет права по новому владельцу
     IF (@КодДокументаСписания IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM [Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаСписания))
+            SELECT 1 FROM {1}.[Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаСписания))
        OR (@КодДокументаПоступления IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM [Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаПоступления))
+            SELECT 1 FROM {1}.[Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаПоступления))
     BEGIN ROLLBACK TRANSACTION; SELECT 4; RETURN; END; -- документ недоступен текущему пользователю
     UPDATE ОборудованиеБухУчета
     SET КодОборудования = @КодОборудования, -- оборудование
@@ -2787,7 +2787,7 @@ SELECT @Status AS Status,                                 -- итог опера
        CASE WHEN @Status = 0 THEN @EffectiveOwnerId END AS EffectiveOwnerId; -- сохранённый владелец
 """;
 
-    /// <summary>Обновляет запись по исходной версии и правам обоих владельцев в транзакции вызывающего кода.</summary>
+    /// <summary>Обновляет запись по исходной версии и правам обоих владельцев в транзакции вызывающего кода. {1} — сервер из DS_doc.</summary>
     internal const string UPDATE_ID_ОборудованиеБухУчетаEnlisted = """
 DECLARE @Status int = 0;
 DECLARE @ActualEquipmentId int = NULL;
@@ -2815,9 +2815,9 @@ ELSE IF @КодЛица IS NULL OR ISNULL(dbo.fn_БухгалтерскийУч�
                      AND КодЛица IN (0, @КодЛица))
     SET @Status = 3; -- нет права по новому владельцу
 ELSE IF (@КодДокументаСписания IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM [Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаСписания))
+            SELECT 1 FROM {1}.[Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаСписания))
      OR (@КодДокументаПоступления IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM [Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаПоступления))
+            SELECT 1 FROM {1}.[Документы].dbo.vwДокументы WHERE КодДокумента = @КодДокументаПоступления))
     SET @Status = 4; -- документ недоступен текущему пользователю
 ELSE
 BEGIN

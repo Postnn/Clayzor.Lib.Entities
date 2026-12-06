@@ -109,7 +109,7 @@ public sealed class EquipmentAccounting
             return;
         }
 
-        var status = await db.ExecuteWriteScalarAsync<int?>(SQLQueries.UPDATE_ID_ОборудованиеБухУчета, WriteParameters());
+        var status = await db.ExecuteWriteScalarAsync<int?>(db.FormatDistributedQuery(SQLQueries.UPDATE_ID_ОборудованиеБухУчета), WriteParameters());
         if (status == 0)
             return;
         if (status == 1)
@@ -137,11 +137,11 @@ public sealed class EquipmentAccounting
         throw new InvalidOperationException("Не получен корректный результат удаления бухгалтерского учёта. Обновите данные и проверьте состояние записи.");
     }
 
-    internal async Task<EquipmentAccountingWriteProof> SaveEnlistedAsync(DbConnection connection,
+    internal async Task<EquipmentAccountingWriteProof> SaveEnlistedAsync(DbManager db, DbConnection connection,
         DbTransaction transaction, CancellationToken ct)
     {
         ApplyMaterialRules();
-        var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеБухУчетаEnlisted : SQLQueries.UPDATE_ID_ОборудованиеБухУчетаEnlisted;
+        var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеБухУчетаEnlisted : db.FormatDistributedQuery(SQLQueries.UPDATE_ID_ОборудованиеБухУчетаEnlisted);
         var proof = await connection.QuerySingleOrDefaultAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
             sql, WriteParameters(), transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch
