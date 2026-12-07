@@ -66,7 +66,8 @@ public sealed record DutyDraft(DateOnly? Date, int? PlannedId, DutyConfirmation?
             return "Вариант закрытия дежурства 'Никто не дежурил' невозможно сохранить без подтверждения закрытия дежурства";
         if (Confirmation == DutyConfirmation.Other && ActualId is null or <= 0)
             return "Невозможно выполнить сохранение, необходимо указать сотрудника, который дежурил";
-        if (WantsTimeOff && workDay == false && Confirmation != DutyConfirmation.Nobody && TimeOff is null)
+        if (WantsTimeOff && workDay == false && Confirmation != DutyConfirmation.Nobody &&
+            (TimeOff is null || TimeOff == DateOnly.MinValue))
             return "Невозможно выполнить сохранение, необходимо указать дату отгула";
         return EffectiveTimeOff(workDay) is { } day && day <= Date
             ? "Невозможно выполнить сохранение, дата отгула должна быть больше даты дежурства" : null;
