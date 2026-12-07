@@ -62,19 +62,21 @@ public sealed class EquipmentSoftwareInstallation
     public DateTime ChangedAt { get; set; }
 
     /// <summary>Проверяет обязательные поля и порядок дат.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки установки ПО.</summary>
+    public IReadOnlyList<string> ValidateAll()
     {
+        var errors = new List<string>();
         if (InstalledAt is null)
-            return "Укажите дату установки.";
-        if (SoftwareId is null)
-            return "Выберите программное обеспечение.";
-        if (string.IsNullOrWhiteSpace(Installed))
-            return "Укажите установленную версию.";
+            errors.Add("Необходимо указать дату установки ПО!");
+        if (SoftwareId is null or <= 0 || string.IsNullOrWhiteSpace(Installed))
+            errors.Add("Необходимо указать какое ПО установлено!");
         if (string.IsNullOrWhiteSpace(Distribution))
-            return "Укажите дистрибутив.";
-        if (UninstalledAt is not null && InstalledAt.Value.Date > UninstalledAt.Value.Date)
-            return "Дата установки не может быть позже деинсталляции.";
-        return null;
+            errors.Add("Необходимо указать где находится дистрибутив!");
+        if (InstalledAt?.Date > UninstalledAt?.Date)
+            errors.Add("Дата установки ПО не может быть больше даты его деинсталляции!");
+        return errors;
     }
 
     /// <summary>Добавляет или обновляет запись с эксклюзивной датой деинсталляции.</summary>
