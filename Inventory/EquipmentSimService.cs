@@ -104,19 +104,23 @@ public sealed class EquipmentSimService
     }
 
     /// <summary>Проверяет catalog/custom-идентичность и фактические даты услуги.</summary>
-    public string? Validate(DateTime today)
+    public string? Validate(DateTime today) => ValidateAll(today).FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки фактических дат и идентификации услуги.</summary>
+    public IReadOnlyList<string> ValidateAll(DateTime today)
     {
-        if (string.IsNullOrWhiteSpace(ServiceTypeId) && string.IsNullOrWhiteSpace(ServiceName))
-            return "Выберите тип услуги.";
-        if (string.IsNullOrWhiteSpace(ServiceName))
-            return "Укажите название услуги.";
+        var errors = new List<string>();
         if (DateFrom is null)
-            return "Укажите фактическую дату подключения.";
-        if (DateTo is not null && DateFrom.Value.Date > DateTo.Value.Date)
-            return "Дата подключения не может быть позже даты прекращения.";
-        if (DateFrom.Value.Date > today.Date || DateTo?.Date > today.Date)
-            return "Фактические даты не могут быть в будущем.";
-        return null;
+            errors.Add("Укажите фактическую дату подключения.");
+        if (DateFrom?.Date > DateTo?.Date)
+            errors.Add("Дата подключения услуги не может быть больше даты ее отключения!");
+        if (DateFrom?.Date > today.Date || DateTo?.Date > today.Date)
+            errors.Add("Дата подключения или отключения услуги не может быть в будущем!");
+        if (string.IsNullOrWhiteSpace(ServiceTypeId) && string.IsNullOrWhiteSpace(ServiceName))
+            errors.Add("Не указан тип услуги!");
+        else if (string.IsNullOrWhiteSpace(ServiceName))
+            errors.Add("Укажите название услуги.");
+        return errors;
     }
 
     /// <summary>Добавляет услугу или обновляет её по идентификатору.</summary>
