@@ -64,18 +64,23 @@ public sealed class EquipmentSoftwareInstallation
     /// <summary>Проверяет обязательные поля и порядок дат.</summary>
     public string? Validate() => ValidateAll().FirstOrDefault();
 
+    internal const string InstallationDateRequired = "Необходимо указать дату установки ПО!";
+    internal const string InstalledProductRequired = "Необходимо указать какое ПО установлено!";
+    internal const string DistributionRequired = "Необходимо указать где находится дистрибутив!";
+    internal const string InstallationDateAfterUninstall = "Дата установки ПО не может быть больше даты его деинсталляции!";
+
     /// <summary>Собирает все применимые ошибки установки ПО.</summary>
     public IReadOnlyList<string> ValidateAll()
     {
         var errors = new List<string>();
         if (InstalledAt is null)
-            errors.Add("Необходимо указать дату установки ПО!");
+            errors.Add(InstallationDateRequired);
         if (SoftwareId is null or <= 0 || string.IsNullOrWhiteSpace(Installed))
-            errors.Add("Необходимо указать какое ПО установлено!");
+            errors.Add(InstalledProductRequired);
         if (string.IsNullOrWhiteSpace(Distribution))
-            errors.Add("Необходимо указать где находится дистрибутив!");
+            errors.Add(DistributionRequired);
         if (InstalledAt?.Date > UninstalledAt?.Date)
-            errors.Add("Дата установки ПО не может быть больше даты его деинсталляции!");
+            errors.Add(InstallationDateAfterUninstall);
         return errors;
     }
 
