@@ -50,7 +50,7 @@ public static class ClayGridDefinitionData
         {
             table = columnsTable,
             column = s.Columns.QuickSearch
-        }, ct);
+        }, ct, required: true);
         return rows.Count > 0 && Convert.ToInt32(rows[0].Values.First()) == 1;
     }
 
@@ -119,7 +119,7 @@ public static class ClayGridDefinitionData
         ClayGridSchemaMap schema, CancellationToken ct = default)
     {
         var sql  = BuildGridSql(settingsTable, schema);
-        var rows = await DynamicSql.QueryRowsAsync(db, sql, new { gridId }, ct);
+        var rows = await DynamicSql.QueryRowsAsync(db, sql, new { gridId }, ct, required: true);
         return rows.Count == 0 ? null : MapDefinition(rows[0], schema);
     }
 
@@ -135,7 +135,7 @@ public static class ClayGridDefinitionData
         var sql  = supportsQuickSearch
             ? BuildColumnsSqlWithQuickSearch(columnsTable, schema)
             : BuildColumnsSql(columnsTable, schema);
-        var rows = await DynamicSql.QueryRowsAsync(db, sql, new { gridId }, ct);
+        var rows = await DynamicSql.QueryRowsAsync(db, sql, new { gridId }, ct, required: true);
         return rows.Select(r => MapColumn(r, schema, supportsQuickSearch)).ToList();
     }
 
