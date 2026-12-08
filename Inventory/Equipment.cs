@@ -237,11 +237,13 @@ public sealed class Equipment
 
     }
 
+    internal const string MissingCreationIdMessage = "Не удалось получить код нового оборудования!";
+
     private static int ReadInsertedEquipmentId(DynamicParameters parameters)
     {
         var id = parameters.Get<int>("@КодОборудования");
         if (id <= 0)
-            throw new InvalidOperationException("Хранимая процедура не вернула идентификатор созданного оборудования.");
+            throw new InvalidOperationException(MissingCreationIdMessage);
         return id;
     }
 
