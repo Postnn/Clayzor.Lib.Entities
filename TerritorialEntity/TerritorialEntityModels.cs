@@ -161,14 +161,20 @@ public static class TerritorialEntityRules
     public static IReadOnlyList<string> Validate(TerritorialEntityRecord value)
     {
         var errors = new List<string>();
+        Required(value.Name, "Название территории на русском языке", 80);
+        Required(value.CountryCode, "Тел. код страны", 20);
+        Required(value.Direction, "Направление", 300);
         if (!Enum.IsDefined(value.Type)) errors.Add("Выберите тип территории.");
-        if (!IsRequiredText(value.Name) || value.Name.Length > 80) errors.Add("Укажите название территории на русском языке (до 80 символов).");
-        if (!IsRequiredText(value.CountryCode) || value.CountryCode.Length > 20) errors.Add("Укажите телефонный код страны (до 20 символов).");
-        if (!IsRequiredText(value.Direction) || value.Direction.Length > 300) errors.Add("Укажите направление (до 300 символов).");
         if (value.AlternateName.Length > 80 || value.Caption.Length > 50 || value.AlternateCaption.Length > 50 || value.Abbreviation.Length > 4)
             errors.Add("Проверьте длину альтернативных названий и аббревиатуры.");
         if (value.CountryClassification is <= 0) errors.Add("Код ОКСМ должен быть положительным целым числом.");
         return errors;
+
+        void Required(string text, string label, int limit)
+        {
+            if (!IsRequiredText(text)) errors.Add($"Не заполнено поле «{label}»");
+            else if (text.Length > limit) errors.Add($"Поле «{label}» не может содержать более {limit} символов.");
+        }
     }
 
     /// <summary>Проверяет редактируемые поля телефонного кода. Нулевой тип связи допустим.</summary>
