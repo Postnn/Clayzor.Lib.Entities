@@ -46,6 +46,10 @@ public sealed class Employee : ILookupEntity
     [Column(EmployeeColumns.Employee)]
     public string? NameEn { get; set; }
 
+    /// <summary>Состояние сотрудника из справочника, если оно было прочитано.</summary>
+    [Column(EmployeeColumns.Состояние)]
+    public int? EmploymentStatus { get; set; }
+
     /// <summary>Язык, сохранённый для текущего сотрудника.</summary>
     [Column(EmployeeColumns.Язык)]
     public string? Language { get; set; }
