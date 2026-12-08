@@ -117,20 +117,28 @@ public sealed class EquipmentModel : ILookupEntity
     }
 
     /// <summary>Возвращает первую ошибку обязательных полей модели.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки полей модели.</summary>
+    public IReadOnlyList<string> ValidateAll()
     {
         // Код 2 сохранён из действующего правила PN. Название строки справочника не подтверждено.
         const int existingPartNumberTypeId = 2;
-        if (Id < 0 || EquipmentTypeId <= 0 || string.IsNullOrWhiteSpace(Name))
-            return "Выберите тип и укажите наименование модели.";
+        var errors = new List<string>();
+        if (Id < 0)
+            errors.Add("Не указан корректный идентификатор модели.");
+        if (EquipmentTypeId <= 0)
+            errors.Add("Не заполнено поле Тип");
+        if (string.IsNullOrWhiteSpace(Name))
+            errors.Add("Не заполнено поле Модель");
         if ((EquipmentTypeId == (int)ТипыОборудования.Компьютер || EquipmentTypeId == existingPartNumberTypeId) &&
             (PartNumber?.Trim().Length ?? 0) < 3)
-            return "Для типов 1 и 2 PN должен содержать не менее 3 символов.";
+            errors.Add("Для типов 1 и 2 PN должен содержать не менее 3 символов.");
         if (NetworkInterfaces < 0)
-            return "Количество сетевых интерфейсов не может быть отрицательным.";
+            errors.Add("Количество сетевых интерфейсов не может быть отрицательным.");
         if (NetworkInterfaces > 0 && (NetworkName?.Trim().Length ?? 0) < 3)
-            return "При Net больше 0 название Net должно содержать не менее 3 символов.";
-        return null;
+            errors.Add("При Net больше 0 название Net должно содержать не менее 3 символов.");
+        return errors;
     }
 
     /// <summary>Фиксирует исходную версию, тип и шаблон независимо от дальнейших изменений полей.</summary>
