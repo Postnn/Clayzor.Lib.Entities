@@ -81,10 +81,15 @@ public static class NumPoolData
     public static IReadOnlyList<string> Validate(NumPoolHeader header)
     {
         var errors = new List<string>();
-        if (!ValidNumber(header.Number)) errors.Add("Укажите номер ТфОП длиной до 20 символов.");
-        if (header.CapacityId is null or <= 0) errors.Add("Выберите номерную ёмкость.");
-        if (header.Control is not decimal control || control < byte.MinValue || control > byte.MaxValue || decimal.Truncate(control) != control)
+        if (header.CapacityId is null or <= 0) errors.Add("Не заполнено поле «Номерная ёмкость»");
+        if (header.Control is not decimal control)
+            errors.Add("Не заполнено поле «Контроль»");
+        else if (control < byte.MinValue || control > byte.MaxValue || decimal.Truncate(control) != control)
             errors.Add("Укажите целое значение контроля от 0 до 255.");
+        if (string.IsNullOrEmpty(header.Number) || header.Number == "0")
+            errors.Add("Не заполнено поле «Номер ТфОП»");
+        else if (!ValidNumber(header.Number))
+            errors.Add("Номер ТфОП не может содержать более 20 символов.");
         if (header.IncomingFor?.Length > 300 || header.IncomingTo?.Length > 50 || header.Notes?.Length > 300)
             errors.Add("Превышена допустимая длина входящих настроек или примечаний.");
         return errors;
