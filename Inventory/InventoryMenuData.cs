@@ -24,9 +24,9 @@ public static class InventoryMenuData
                     new { Id = currentQueryId.Value }, cancellationToken);
                 current = currentRows.Select(row => Map((IReadOnlyDictionary<string, object?>)row)).FirstOrDefault();
             }
-            catch (SqlException)
+            catch (SqlException exception)
             {
-                return new InventoryMenuLoadResult { Items = items, ContextQueryLoadFailed = true };
+                return new InventoryMenuLoadResult { Items = items, ContextQueryLoadError = exception };
             }
         }
 
