@@ -181,10 +181,12 @@ public static class TerritorialEntityRules
     public static IReadOnlyList<string> Validate(PhoneCodeEntityRecord value)
     {
         var errors = new List<string>();
-        if (value.TerritoryId <= 0) errors.Add("Выберите территорию.");
-        if (!IsRequiredText(value.Code) || value.Code.Length > 20) errors.Add("Укажите телефонный код (до 20 символов).");
-        if (value.Length is < 1 or > byte.MaxValue) errors.Add("Укажите целую длину кода области от 1 до 255.");
-        if (value.TypeId < 0) errors.Add("Выберите тип телефонной связи.");
+        if (value.TerritoryId <= 0) errors.Add("Не заполнено поле «Территория»");
+        if (!IsRequiredText(value.Code)) errors.Add("Не заполнено поле «Телефонный код»");
+        else if (value.Code.Length > 20) errors.Add("Телефонный код не может содержать более 20 символов.");
+        if (value.Length == 0) errors.Add("Не заполнено поле «Длина кода области»");
+        else if (value.Length is < 1 or > byte.MaxValue) errors.Add("Укажите целую длину кода области от 1 до 255.");
+        if (value.TypeId < 0) errors.Add("Не заполнено поле «Тип телефонной связи»");
         if (value.Comment.Length > 100) errors.Add("Комментарий не должен превышать 100 символов.");
         return errors;
     }
