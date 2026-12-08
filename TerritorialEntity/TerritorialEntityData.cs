@@ -133,6 +133,22 @@ public static partial class TerritorialEntityData
         return expected.SetEquals(actual);
     }
 
+    /// <summary>Применяет отметку узла, убирая из списка его предков и потомков внутри разрешённых корней.</summary>
+    public static async Task<IReadOnlyList<int>?> SelectTreeBranchAsync(DbManager db, int id,
+        IReadOnlyCollection<int> selected, IReadOnlyList<int>? roots, CancellationToken ct)
+    {
+        if (id <= 0 || selected.Count > 1000 || selected.Any(key => key <= 0)) return null;
+        var keys = selected.Append(id).Distinct().ToArray();
+        var rows = (await db.QueryRequiredAsync<TerritorialEntityTreeRow>(TerritorialEntitySql.TreeSelectedBounds,
+            new { Ids = keys, Restricted = roots is not null, Roots = roots?.ToArray() ?? [] }, ct)).ToArray();
+        var node = rows.SingleOrDefault(item => item.Id == id);
+        if (node is null || node.Left >= node.Right) return null;
+        var related = rows.Where(item => item.Id != id &&
+            (item.Left < node.Left && node.Right < item.Right ||
+             node.Left < item.Left && item.Right < node.Right)).Select(item => item.Id).ToHashSet();
+        return selected.Where(key => !related.Contains(key)).Append(id).Distinct().ToArray();
+    }
+
     /// <summary>Загружает один уровень с заданными корнями или все корни при отсутствии ограничения.</summary>
     public static Task<IEnumerable<TerritorialEntityTreeRow>> ReadTreeLevelAsync(
         DbManager db, int? parentId, IReadOnlyList<int>? roots, CancellationToken ct = default) =>
