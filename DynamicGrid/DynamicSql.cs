@@ -15,14 +15,17 @@ public static class DynamicSql
 {
     /// <summary>
     /// Выполняет SELECT и возвращает строки как словари колонка→значение.
+    /// Если required, сбой подключения передаётся вызывающему коду.
     /// </summary>
     public static async Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryRowsAsync(
-        DbManager db, string sql, object? param = null, CancellationToken ct = default)
+        DbManager db, string sql, object? param = null, CancellationToken ct = default, bool required = false)
     {
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            var rows = await db.RunDbAsync(c => c.QueryAsync(cmd));
+            var rows = required
+                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd))
+                : await db.RunDbAsync(c => c.QueryAsync(cmd));
             if (rows is null)
                 return [];
             return rows
@@ -30,7 +33,7 @@ public static class DynamicSql
                     new ReadOnlyDictionary<string, object?>((IDictionary<string, object?>)r))
                 .ToList();
         }
-        catch (SqlException ex) when (DbManager.IsConnectivityError(ex))
+        catch (SqlException ex) when (!required && DbManager.IsConnectivityError(ex))
         {
             return []; // CTFR3: connectivity → пусто; handler уже вызван в RunAsync
         }
@@ -39,10 +42,11 @@ public static class DynamicSql
     /// <summary>
     /// Постраничный SELECT (ROW_NUMBER, SQL Server 2008 R2).
     /// Паттерн идентичен <see cref="Entity.GetPagedAsync{T}"/>.
+    /// Если required, сбой подключения не превращается в пустую страницу.
     /// </summary>
     public static async Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryPagedRowsAsync(
         DbManager db, string selectSql, string? where, string? orderBy,
-        object? param, int pageNumber, int pageSize, CancellationToken ct = default)
+        object? param, int pageNumber, int pageSize, CancellationToken ct = default, bool required = false)
     {
         var filteredSql = where is not null
             ? $"SELECT * FROM ({selectSql}) _q WHERE {where}"
@@ -61,7 +65,9 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, parameters, cancellationToken: ct);
         try
         {
-            var rows = await db.RunDbAsync(c => c.QueryAsync(cmd));
+            var rows = required
+                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd))
+                : await db.RunDbAsync(c => c.QueryAsync(cmd));
             if (rows is null)
                 return [];
             return rows
@@ -69,7 +75,7 @@ public static class DynamicSql
                     new ReadOnlyDictionary<string, object?>((IDictionary<string, object?>)r))
                 .ToList();
         }
-        catch (SqlException ex) when (DbManager.IsConnectivityError(ex))
+        catch (SqlException ex) when (!required && DbManager.IsConnectivityError(ex))
         {
             return []; // CTFR3: connectivity → пусто; handler уже вызван в RunAsync
         }
@@ -80,7 +86,7 @@ public static class DynamicSql
     /// Паттерн идентичен <see cref="Entity.GetCountAsync{T}"/>.
     /// </summary>
     public static async Task<int> QueryCountAsync(
-        DbManager db, string selectSql, string? where, object? param = null, CancellationToken ct = default)
+        DbManager db, string selectSql, string? where, object? param = null, CancellationToken ct = default, bool required = false)
     {
         var filteredSql = where is not null
             ? $"SELECT * FROM ({selectSql}) _q WHERE {where}"
@@ -90,9 +96,11 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            return await db.RunDbAsync(c => c.ExecuteScalarAsync<int>(cmd));
+            return required
+                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.ExecuteScalarAsync<int>(cmd))
+                : await db.RunDbAsync(c => c.ExecuteScalarAsync<int>(cmd));
         }
-        catch (SqlException ex) when (DbManager.IsConnectivityError(ex))
+        catch (SqlException ex) when (!required && DbManager.IsConnectivityError(ex))
         {
             return 0; // CTFR3: connectivity → 0; handler уже вызван в RunAsync
         }
@@ -144,9 +152,11 @@ public static class DynamicSql
     /// Выполняет не-запрос (DELETE/INSERT/UPDATE) и возвращает количество затронутых строк.
     /// </summary>
     public static async Task<int> ExecuteAsync(
-        DbManager db, string sql, object? param = null, CancellationToken ct = default)
+        DbManager db, string sql, object? param = null, CancellationToken ct = default, bool withErrorContext = false)
     {
         var cmd = new CommandDefinition(sql, param, commandType: CommandType.Text, cancellationToken: ct);
-        return await db.RunDbAsync(c => c.ExecuteAsync(cmd));
+        return withErrorContext
+            ? await db.RunDbAsync(sql, param, c => c.ExecuteAsync(cmd))
+            : await db.RunDbAsync(c => c.ExecuteAsync(cmd));
     }
 }
