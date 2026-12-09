@@ -28,23 +28,23 @@ internal static class TelSqlWrite
     }
 
     internal static Task<int> SaveAsync(DbManager db, string? principal, int employeeId,
-        int phoneId, DateTime expected, Guid attemptId, string sql, object parameters, Action? onDispatch,
+        int phoneId, DateTime expected, Guid attemptId, string sql, object parameters, Action? onCommitStarting,
         CancellationToken ct) =>
-        RunAsync(db, principal, employeeId, phoneId, expected, attemptId, deleting: false, sql, parameters, onDispatch, ct);
+        RunAsync(db, principal, employeeId, phoneId, expected, attemptId, deleting: false, sql, parameters, onCommitStarting, ct);
 
     internal static Task<int> DeleteAsync(DbManager db, string? principal, int employeeId,
-        Phone original, Guid attemptId, Action? onDispatch, CancellationToken ct)
+        Phone original, Guid attemptId, Action? onCommitStarting, CancellationToken ct)
     {
         var parameters = new DynamicParameters(new { original.Id, VersionConflictStatus });
         parameters.Add("ExpectedChangedAt", original.ChangedAtUtc, DbType.DateTime);
         var sql = SQLQueries.CHECK_ТелефонИсходнаяВерсияДляСохраненияEnlisted +
             SQLQueries.DELETE_ТелефонДляФормы + ";\n" + SQLQueries.CHECK_ТелефонОбновленаОднаСтрокаEnlisted + "\nSELECT @Id;";
         return RunAsync(db, principal, employeeId, original.Id, original.ChangedAtUtc, attemptId,
-            deleting: true, sql, parameters, onDispatch, ct);
+            deleting: true, sql, parameters, onCommitStarting, ct);
     }
 
     private static async Task<int> RunAsync(DbManager db, string? principal, int employeeId,
-        int phoneId, DateTime expected, Guid attemptId, bool deleting, string sql, object parameters, Action? onDispatch,
+        int phoneId, DateTime expected, Guid attemptId, bool deleting, string sql, object parameters, Action? onCommitStarting,
         CancellationToken ct)
     {
         await ReadActorAsync(db, principal, employeeId, ct);
@@ -63,14 +63,22 @@ internal static class TelSqlWrite
             }
 
             ct.ThrowIfCancellationRequested();
-            onDispatch?.Invoke();
             var id = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(sql, parameters, transaction,
                 commandType: CommandType.Text, cancellationToken: ct));
             if (id == VersionConflictStatus)
                 throw VersionConflict();
             if (id is not > 0 || phoneId > 0 && id != phoneId)
                 throw new InvalidOperationException("База данных не подтвердила идентификатор телефонного номера.");
-            await transaction.CommitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            // До COMMIT изменения остаются в явной транзакции. Только потеря
+            // ответа после этой границы делает результат операции неизвестным.
+            onCommitStarting?.Invoke();
+            await DbEnlistedDiagnostics.WithSqlContextAsync(new CommandDefinition("COMMIT TRANSACTION"),
+                async _ =>
+                {
+                    await transaction.CommitAsync(ct);
+                    return true;
+                });
             return id.Value;
         });
     }
