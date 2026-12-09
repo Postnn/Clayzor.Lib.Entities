@@ -33,9 +33,8 @@ public static class ModificationReportData
         var filtered = string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_ModificationReportFiltered, sql);
         return await db.RunDbAsync(async connection =>
         {
-            List<string> fields = [];
-            await using (var reader = await connection.ExecuteReaderAsync(new CommandDefinition(schemaSql, cancellationToken: ct)))
-                for (var i = 0; i < reader.FieldCount; i++) fields.Add(reader.GetName(i));
+            var fields = await connection.ReadWithSqlContextAsync(new CommandDefinition(schemaSql, cancellationToken: ct),
+                reader => Task.FromResult(Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList()));
             if (!fields.Contains("Изменено", StringComparer.OrdinalIgnoreCase) || !fields.Contains("Изменил", StringComparer.OrdinalIgnoreCase) ||
                 fields.Contains("__clay_report_row", StringComparer.OrdinalIgnoreCase))
                 throw new InvalidDataException("В SQL раздела отсутствуют колонки Изменено или Изменил либо занято служебное имя.");
@@ -49,15 +48,19 @@ public static class ModificationReportData
             parameters.Add("FirstRow", (page - 1L) * size + 1);
             parameters.Add("LastRow", (long)page * size);
 
-            using var result = await connection.QueryMultipleAsync(new CommandDefinition(pageSql, parameters, cancellationToken: ct));
-            var total = await result.ReadSingleAsync<long>();
-            var rows = (await result.ReadAsync()).Select(row => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>(
-                (IDictionary<string, object?>)row, StringComparer.OrdinalIgnoreCase)).ToList();
+            var (total, rows) = await connection.QueryMultipleWithSqlContextAsync(
+                new CommandDefinition(pageSql, parameters, cancellationToken: ct), async result =>
+                {
+                    var count = await result.ReadSingleAsync<long>();
+                    var data = (await result.ReadAsync()).Select(row => (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>(
+                        (IDictionary<string, object?>)row, StringComparer.OrdinalIgnoreCase)).ToList();
+                    return (count, data);
+                });
             var output = new ModificationReportPage(fields, rows, total);
             if (!fields.Skip(1).Any(IsAuthorColumn)) return output;
             var ids = rows.Select(AuthorId).OfType<int>().Distinct().ToArray();
             if (ids.Length == 0) return output;
-            var authors = await connection.QueryAsync<AuthorName>(new CommandDefinition(
+            var authors = await connection.QueryWithSqlContextAsync<AuthorName>(new CommandDefinition(
                 SQLQueries.SELECT_ModificationAuthors, new { Ids = ids }, cancellationToken: ct));
             return output with { Authors = authors.Where(a => !string.IsNullOrWhiteSpace(a.Name)).ToDictionary(a => a.Id, a => a.Name) };
         });

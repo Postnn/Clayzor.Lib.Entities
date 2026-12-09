@@ -121,7 +121,7 @@ public static class PhonePoolAttributeData
                 EnsureOriginal(card, original);
                 var sql = delete ? SQLQueries.DELETE_АтрибутПула
                     : original is null ? SQLQueries.INSERT_АтрибутПула : SQLQueries.UPDATE_АтрибутПула;
-                var affected = await connection.QuerySingleAsync<int>(Command(sql,
+                var affected = await connection.QuerySingleWithSqlContextAsync<int>(Command(sql,
                     new { poolId = card.Key.PoolId, type = card.Key.Type, value }, transaction, ct));
                 if (affected != 1)
                     throw new PhonePoolAttributeRejectedException("База не подтвердила изменение одной записи атрибута.");
@@ -166,22 +166,25 @@ public static class PhonePoolAttributeData
 
     private static Task<PhonePoolAttributeRights> ReadRightsAsync(DbConnection connection, DbTransaction? transaction,
         Employee actor, CancellationToken ct) => actor.HasRole(Роли.Дежурный_инженер)
-        ? connection.QuerySingleAsync<PhonePoolAttributeRights>(Command(SQLQueries.SELECT_АтрибутПулаПрава, null, transaction, ct))
+        ? connection.QuerySingleWithSqlContextAsync<PhonePoolAttributeRights>(Command(SQLQueries.SELECT_АтрибутПулаПрава, null, transaction, ct))
         : Task.FromResult(new PhonePoolAttributeRights(false, false, false, false));
 
     private static async Task<PhonePoolAttributeCard> ReadCardAsync(DbConnection connection, DbTransaction? transaction,
         PhonePoolAttributeKey key, CancellationToken ct)
     {
         if (!key.IsValid) throw new PhonePoolAttributeRejectedException("Некорректный ключ атрибута.");
-        using var results = await connection.QueryMultipleAsync(Command(string.Format(CultureInfo.InvariantCulture,
+        var command = Command(string.Format(CultureInfo.InvariantCulture,
             SQLQueries.SELECT_АтрибутПулаКарточка, transaction is null ? "" : "WITH (UPDLOCK, HOLDLOCK)"),
-            new { poolId = key.PoolId, type = key.Type }, transaction, ct));
-        var pool = await results.ReadSingleOrDefaultAsync<string>()
-            ?? throw new PhonePoolAttributeRejectedException("Пул телефона не найден или недоступен.");
-        var type = await results.ReadSingleOrDefaultAsync<AttributeType>()
-            ?? throw new PhonePoolAttributeRejectedException("Тип атрибута не найден или недоступен.");
-        var attribute = await results.ReadSingleOrDefaultAsync<PhonePoolAttributeValue>();
-        return new PhonePoolAttributeCard(new PhonePoolAttributeKey(key.PoolId, type.Type), pool, type.Description, attribute);
+            new { poolId = key.PoolId, type = key.Type }, transaction, ct);
+        return await connection.QueryMultipleWithSqlContextAsync(command, async results =>
+        {
+            var pool = await results.ReadSingleOrDefaultAsync<string>()
+                ?? throw new PhonePoolAttributeRejectedException("Пул телефона не найден или недоступен.");
+            var type = await results.ReadSingleOrDefaultAsync<AttributeType>()
+                ?? throw new PhonePoolAttributeRejectedException("Тип атрибута не найден или недоступен.");
+            var attribute = await results.ReadSingleOrDefaultAsync<PhonePoolAttributeValue>();
+            return new PhonePoolAttributeCard(new PhonePoolAttributeKey(key.PoolId, type.Type), pool, type.Description, attribute);
+        });
     }
 
     private sealed record AttributeType(string Type, string Description);

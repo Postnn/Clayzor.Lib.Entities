@@ -114,7 +114,7 @@ public static class SimFmtnData
     {
         var key = original?.Prefix ?? draft.Prefix;
         EnsureOriginal(await ReadRowAsync(connection, transaction, key, Lock, ct), original);
-        await connection.ExecuteAsync(new CommandDefinition(original is null ? SQLQueries.INSERT_SimFmtn : SQLQueries.UPDATE_SimFmtn,
+        await connection.ExecuteWithSqlContextAsync(new CommandDefinition(original is null ? SQLQueries.INSERT_SimFmtn : SQLQueries.UPDATE_SimFmtn,
             new { Key = Ansi(key, 20), Prefix = Ansi(draft.Prefix, 20), ShortNumber = Ansi(draft.ShortNumber, 20), Description = Ansi(draft.Description, 50) },
             transaction, cancellationToken: ct));
         var saved = await ReadRowAsync(connection, transaction, draft.Prefix, "", ct);
@@ -126,14 +126,14 @@ public static class SimFmtnData
     private static async Task DeleteRowAsync(DbConnection connection, DbTransaction transaction, SimFmtn original, CancellationToken ct)
     {
         EnsureOriginal(await ReadRowAsync(connection, transaction, original.Prefix, Lock, ct), original);
-        await connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_SimFmtn, new { Key = Ansi(original.Prefix, 20) },
+        await connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.DELETE_SimFmtn, new { Key = Ansi(original.Prefix, 20) },
             transaction, cancellationToken: ct));
         if (await ReadRowAsync(connection, transaction, original.Prefix, "", ct) is not null)
             throw new SimFmtnConflict("База не подтвердила удаление FMTN.");
     }
 
     private static Task<SimFmtn?> ReadRowAsync(DbConnection connection, DbTransaction transaction, string key,
-        string locking, CancellationToken ct) => connection.QuerySingleOrDefaultAsync<SimFmtn>(new CommandDefinition(
+        string locking, CancellationToken ct) => connection.QuerySingleOrDefaultWithSqlContextAsync<SimFmtn>(new CommandDefinition(
             string.Format(SQLQueries.SELECT_SimFmtn, locking), new { Key = Ansi(key, 20) }, transaction, cancellationToken: ct));
 
     private static async Task<SimFmtnAccess> ReadWriteAccessAsync(DbConnection connection, DbTransaction transaction,
@@ -142,7 +142,7 @@ public static class SimFmtnData
         var actor = await Employee.GetCurrentWithRolesAsync(connection, transaction, principal, ct);
         if (actor is null || actor.Id != employeeId || !actor.HasRole(Роли.Администратор_тарифов_связи))
             throw new SimFmtnConflict("Права сотрудника изменились. Запись не отправлена.");
-        return await connection.QuerySingleAsync<SimFmtnAccess>(new CommandDefinition(
+        return await connection.QuerySingleWithSqlContextAsync<SimFmtnAccess>(new CommandDefinition(
             SQLQueries.SELECT_SimFmtnAccess, transaction: transaction, cancellationToken: ct));
     }
 

@@ -114,7 +114,7 @@ public static partial class TerritorialEntityData
 
     /// <summary>Сохраняет личное состояние дерева через пользовательское представление.</summary>
     public static Task SaveViewStateAsync(DbManager db, int clid, TerritoryViewState state, CancellationToken ct) =>
-        db.RunDbAsync(connection => connection.ExecuteAsync(new CommandDefinition(TerritorialEntitySql.SaveViewState,
+        db.RunDbAsync(connection => connection.ExecuteWithSqlContextAsync(new CommandDefinition(TerritorialEntitySql.SaveViewState,
             new { Clid = clid, Value = state.Serialize() }, cancellationToken: ct)));
 
     /// <summary>Возвращает упорядоченную цепочку предков внутри разрешённой области.</summary>
@@ -172,14 +172,14 @@ public static partial class TerritorialEntityData
         args.Add("Restricted", roots is not null);
         args.Add("Roots", roots?.ToArray() ?? []);
         args.Add("Limit", limit);
-        return db.RunDbAsync(async connection =>
-        {
-            var command = new CommandDefinition(TerritorialEntitySql.TreeFilter(treePredicate), args, cancellationToken: ct);
-            using var results = await connection.QueryMultipleAsync(command);
-            var total = await results.ReadSingleAsync<int>();
-            var rows = (await results.ReadAsync<TerritorialEntityTreeRow>()).AsList();
-            return new TerritorialEntityTreeSearch(total, rows);
-        });
+        return db.RunDbAsync(connection => connection.QueryMultipleWithSqlContextAsync(
+            new CommandDefinition(TerritorialEntitySql.TreeFilter(treePredicate), args, cancellationToken: ct),
+            async results =>
+            {
+                var total = await results.ReadSingleAsync<int>();
+                var rows = (await results.ReadAsync<TerritorialEntityTreeRow>()).AsList();
+                return new TerritorialEntityTreeSearch(total, rows);
+            }));
     }
 
     /// <summary>Снимок территории и её границ для безопасного переноса.</summary>
@@ -203,7 +203,7 @@ public static partial class TerritorialEntityData
         {
             var currentActor = await Employee.GetCurrentAsync(connection, transaction, principal, ct);
             var access = currentActor?.Id == employeeId
-                ? await connection.QuerySingleAsync<TerritorialEntityAccess>(new CommandDefinition(
+                ? await connection.QuerySingleWithSqlContextAsync<TerritorialEntityAccess>(new CommandDefinition(
                     TerritorialEntitySql.Access, transaction: transaction, cancellationToken: ct))
                 : null;
             if (access?.TerritoryUpdate != true)
@@ -216,7 +216,7 @@ public static partial class TerritorialEntityData
             if (current != source || parent != target) throw Changed();
             try
             {
-                await connection.ExecuteAsync(new CommandDefinition(TerritorialEntitySql.Reparent,
+                await connection.ExecuteWithSqlContextAsync(new CommandDefinition(TerritorialEntitySql.Reparent,
                     new { source.Id, ParentId = target?.Id }, transaction, cancellationToken: ct));
             }
             catch (Microsoft.Data.SqlClient.SqlException error) when (IsKnownMoveRejection(error.Number))
@@ -258,7 +258,7 @@ public static partial class TerritorialEntityData
             var current = await ReadSingleAsync<TerritorialEntityRecord>(connection, transaction,
                 string.Format(TerritorialEntitySql.TerritoryRead, RowLock), key, token);
             if (current != original) throw Changed();
-            await connection.ExecuteAsync(new CommandDefinition(TerritorialEntitySql.TerritoryUpdate, new
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(TerritorialEntitySql.TerritoryUpdate, new
             {
                 draft.Id, Type = (int)draft.Type, Name = Ansi(draft.Name, 80), AlternateName = Ansi(draft.AlternateName, 80),
                 Caption = Ansi(draft.Caption, 50), AlternateCaption = Ansi(draft.AlternateCaption, 50),
@@ -286,11 +286,11 @@ public static partial class TerritorialEntityData
         await RunTerritoryCardWriteAsync(db, principal, employeeId, "territory.create",
             async (connection, transaction, token) =>
         {
-            if (draft.ParentId is { } parent && await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
+            if (draft.ParentId is { } parent && await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(
                     TerritorialEntitySql.ReadMoveNode, new { Id = parent }, transaction, cancellationToken: token)) != parent)
                 throw new TerritorialEntityRuleException("Родительская территория больше недоступна.");
 
-            var id = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(TerritorialEntitySql.TerritoryInsert, new
+            var id = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(TerritorialEntitySql.TerritoryInsert, new
             {
                 draft.ParentId, Type = (int)draft.Type, Name = Ansi(draft.Name, 80), AlternateName = Ansi(draft.AlternateName, 80),
                 Caption = Ansi(draft.Caption, 50), AlternateCaption = Ansi(draft.AlternateCaption, 50),
@@ -323,7 +323,7 @@ public static partial class TerritorialEntityData
             var read = string.Format(TerritorialEntitySql.TerritoryRead, RowLock);
             if (await ReadSingleAsync<TerritorialEntityRecord>(connection, transaction, read, key, token) != original)
                 throw Changed();
-            await connection.ExecuteAsync(new CommandDefinition(TerritorialEntitySql.TerritoryDelete, new
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(TerritorialEntitySql.TerritoryDelete, new
             {
                 КодТерриторииУдаляемой = original.Id,
                 КодТерриторииЗамещающей = 0,
@@ -344,7 +344,7 @@ public static partial class TerritorialEntityData
         {
             var current = await Employee.GetCurrentAsync(connection, transaction, principal, ct);
             var access = current?.Id == employeeId
-                ? await connection.QuerySingleAsync<TerritorialEntityAccess>(new CommandDefinition(
+                ? await connection.QuerySingleWithSqlContextAsync<TerritorialEntityAccess>(new CommandDefinition(
                     TerritorialEntitySql.Access, transaction: transaction, cancellationToken: ct))
                 : null;
             if (access is null || !CanWriteTerritoryCard(access, operation))
@@ -372,7 +372,7 @@ public static partial class TerritorialEntityData
     };
 
     private static Task<T?> ReadSingleAsync<T>(DbConnection connection, DbTransaction transaction, string sql, object args, CancellationToken ct) =>
-        connection.QuerySingleOrDefaultAsync<T>(new CommandDefinition(sql, args, transaction, cancellationToken: ct));
+        connection.QuerySingleOrDefaultWithSqlContextAsync<T>(new CommandDefinition(sql, args, transaction, cancellationToken: ct));
 
     private static Task<T> WriteAsync<T>(DbManager db, Func<DbConnection, DbTransaction, Task<T>> action, CancellationToken ct) =>
         db.RunDbAsync(async connection =>

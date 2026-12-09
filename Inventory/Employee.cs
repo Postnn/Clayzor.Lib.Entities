@@ -121,7 +121,7 @@ public sealed class Employee : ILookupEntity
         if (employee is null)
             return null;
 
-        var roles = await connection.QueryAsync<EmployeeRoleGrant>(new CommandDefinition(
+        var roles = await connection.QueryWithSqlContextAsync<EmployeeRoleGrant>(new CommandDefinition(
             SQLQueries.SELECT_ТекущиеРолиДляСотрудника, null, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         employee.SetRoleGrants(roles);
@@ -134,7 +134,7 @@ public sealed class Employee : ILookupEntity
         if (string.IsNullOrWhiteSpace(windowsPrincipal))
             return null;
 
-        return await connection.QuerySingleOrDefaultAsync<Employee>(new CommandDefinition(
+        return await connection.QuerySingleOrDefaultWithSqlContextAsync<Employee>(new CommandDefinition(
             SQLQueries.SELECT_ТекущийСотрудникПоPrincipal, new { WindowsPrincipal = windowsPrincipal }, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
     }

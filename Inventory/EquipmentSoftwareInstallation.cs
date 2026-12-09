@@ -97,7 +97,7 @@ public sealed class EquipmentSoftwareInstallation
     internal async Task<int> SaveEnlistedAsync(DbConnection connection, DbTransaction transaction, CancellationToken ct)
     {
         var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеПОEnlisted : SQLQueries.UPDATE_ID_ОборудованиеПОEnlisted;
-        var proof = await connection.QuerySingleOrDefaultAsync<SoftwareWriteProof>(new CommandDefinition(sql, WriteParameters(), transaction,
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<SoftwareWriteProof>(new CommandDefinition(sql, WriteParameters(), transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         var result = proof?.ConfirmedInstallationId;
         if (result == 0)

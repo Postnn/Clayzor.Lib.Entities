@@ -20,7 +20,7 @@ internal static class TelSqlWrite
         await CheckVersionAsync(db, original.Id, original.ChangedAtUtc, ct);
         await db.RunDbAsync(async connection =>
         {
-            var count = await connection.ExecuteScalarAsync<int>(new CommandDefinition(SQLQueries.SELECT_ТелефонЗависимыеПриУдалении,
+            var count = await connection.ExecuteScalarWithSqlContextAsync<int>(new CommandDefinition(SQLQueries.SELECT_ТелефонЗависимыеПриУдалении,
                 new { original.Id }, commandType: CommandType.Text, cancellationToken: ct));
             CheckDependents(count);
             return count;
@@ -57,14 +57,14 @@ internal static class TelSqlWrite
             EnsureActor(await Employee.GetCurrentWithRolesAsync(connection, transaction, principal, ct), employeeId);
             if (deleting)
             {
-                var count = await connection.ExecuteScalarAsync<int>(new CommandDefinition(SQLQueries.SELECT_ТелефонЗависимыеПриУдалении,
+                var count = await connection.ExecuteScalarWithSqlContextAsync<int>(new CommandDefinition(SQLQueries.SELECT_ТелефонЗависимыеПриУдалении,
                     new { Id = phoneId }, transaction, commandType: CommandType.Text, cancellationToken: ct));
                 CheckDependents(count);
             }
 
             ct.ThrowIfCancellationRequested();
             onDispatch?.Invoke();
-            var id = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(sql, parameters, transaction,
+            var id = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(sql, parameters, transaction,
                 commandType: CommandType.Text, cancellationToken: ct));
             if (id == VersionConflictStatus)
                 throw VersionConflict();

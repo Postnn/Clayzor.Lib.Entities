@@ -1,6 +1,5 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
-using System.Data.Common;
 using System.Data.SqlTypes;
 using System.Text.RegularExpressions;
 using Clayzor.Lib.DALC;
@@ -174,7 +173,8 @@ public sealed class Equipment
         if (beforeDispatch is not null)
             await beforeDispatch(this, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        await db.ExecuteAsync(SQLQueries.SP_Оборудование_Ins, parameters);
+        await db.RunDbAsync(SQLQueries.SP_Оборудование_Ins, parameters, connection =>
+            connection.ExecuteAsync(SQLQueries.SP_Оборудование_Ins, parameters, commandType: CommandType.StoredProcedure));
         return ReadInsertedEquipmentId(parameters);
     }
 
@@ -199,37 +199,25 @@ public sealed class Equipment
             throw new InvalidOperationException("MAC-адрес должен содержать 12 шестнадцатеричных символов.");
     }
 
-    private Task ValidateInsertBeforeDispatchAsync(DbManager db, Employee actor, CancellationToken ct) =>
-        db.RunDbAsync(async connection =>
-        {
-            await ValidateInsertReferencesAsync(connection, null, actor, ct);
-            return true;
-        });
-
-    private async Task ValidateInsertReferencesAsync(DbConnection connection, DbTransaction? transaction,
-        Employee actor, CancellationToken ct)
+    private async Task ValidateInsertBeforeDispatchAsync(DbManager db, Employee actor, CancellationToken ct)
     {
-        var type = await connection.QuerySingleOrDefaultAsync<EquipmentType>(new CommandDefinition(
-            SQLQueries.SELECT_ТипОборудованияПоИдентификатору, new { Id = EquipmentTypeId }, transaction,
-            commandType: CommandType.Text, cancellationToken: ct));
-        var model = await connection.QuerySingleOrDefaultAsync<EquipmentModel>(new CommandDefinition(
-            SQLQueries.SELECT_МодельОборудованияДляРедактирования, new { Id = ModelId }, transaction,
-            commandType: CommandType.Text, cancellationToken: ct));
+        Task<T?> ReadAsync<T>(string sql, object parameters) => db.RunDbAsync(sql, parameters,
+            connection => connection.QuerySingleOrDefaultAsync<T>(new CommandDefinition(
+                sql, parameters, commandType: CommandType.Text, cancellationToken: ct)));
+
+        var type = await ReadAsync<EquipmentType>(SQLQueries.SELECT_ТипОборудованияПоИдентификатору, new { Id = EquipmentTypeId });
+        var model = await ReadAsync<EquipmentModel>(SQLQueries.SELECT_МодельОборудованияДляРедактирования, new { Id = ModelId });
         if (type is null || model is null || model.EquipmentTypeId != type.Id)
             throw new InvalidOperationException("Модель или тип оборудования недоступны либо не соответствуют друг другу.");
         if (type.IsSerialNumberRequired > 0 && string.IsNullOrWhiteSpace(SerialNumber))
             throw new InvalidOperationException("Укажите серийный номер.");
         if (IsAccounting && (!HasAccountingRole(actor, OwnerId) ||
-            await connection.QuerySingleOrDefaultAsync<int>(new CommandDefinition(
-                SQLQueries.SELECT_ЛицоВедетБухгалтерскийУчет, new { PersonId = OwnerId }, transaction,
-                commandType: CommandType.Text, cancellationToken: ct)) != 1))
+            await ReadAsync<int>(SQLQueries.SELECT_ЛицоВедетБухгалтерскийУчет, new { PersonId = OwnerId }) != 1))
             throw new UnauthorizedAccessException("Бухгалтерский учёт недоступен для выбранного владельца.");
         if (TenantId is { } tenantId)
         {
             var tenant = tenantId > 0
-                ? await connection.QuerySingleOrDefaultAsync<PersonLookup>(new CommandDefinition(
-                    SQLQueries.SELECT_ТелефонЗаказчикПоИдентификатору, new { Id = tenantId }, transaction,
-                    commandType: CommandType.Text, cancellationToken: ct))
+                ? await ReadAsync<PersonLookup>(SQLQueries.SELECT_ТелефонЗаказчикПоИдентификатору, new { Id = tenantId })
                 : null;
             if (tenant?.Id != tenantId)
                 throw new InvalidOperationException("Выберите действующего арендатора из списка заказчиков.");

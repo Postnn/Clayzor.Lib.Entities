@@ -162,11 +162,11 @@ public sealed class EquipmentAccounting
     {
         ApplyMaterialRules();
         if (Id == 0 && WriteOffDocumentId is { } documentId &&
-            await connection.ExecuteScalarAsync<int?>(new CommandDefinition(db.FormatDistributedQuery(SelectWriteOffDocument),
+            await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(db.FormatDistributedQuery(SelectWriteOffDocument),
                 new { Id = documentId }, transaction, commandType: CommandType.Text, cancellationToken: ct)) != 1)
             throw new EquipmentAccountingWriteRejectedException(WriteOffUnavailableMessage);
         var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеБухУчетаEnlisted : db.FormatDistributedQuery(SQLQueries.UPDATE_ID_ОборудованиеБухУчетаEnlisted);
-        var proof = await connection.QuerySingleOrDefaultAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
             sql, WriteParameters(), transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch
         {
@@ -188,7 +188,7 @@ public sealed class EquipmentAccounting
     internal static async Task<EquipmentAccountingWriteProof> DeleteLatestEnlistedAsync(DbConnection connection,
         DbTransaction transaction, int equipmentId, int accountingId, CancellationToken ct)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
             SQLQueries.DELETE_КодОборудования_ОборудованиеБухУчетаEnlisted, DeleteParameters(equipmentId, accountingId),
             transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch

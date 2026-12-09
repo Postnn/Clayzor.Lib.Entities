@@ -109,7 +109,7 @@ public static class BeelineData
 
                 var update = Command(SQLQueries.UPDATE_БилайнПараметры,
                     new { id = Key(current.Number), timeZone = draft.TimeZone, email = draft.EmailManager }, transaction, ct);
-                var affected = await connection.QuerySingleAsync<int>(update);
+                var affected = await connection.QuerySingleWithSqlContextAsync<int>(update);
                 if (affected != 1) throw new BeelineRejectedException("База не подтвердила обновление одного договора.");
 
                 saved = await ReadContractAsync(connection, transaction, current.Number, ct);
@@ -163,13 +163,13 @@ public static class BeelineData
         var administrator = actor.HasRole(Роли.Администратор_тарифов_связи, EmployeeRoleScope.Global);
         if (!administrator && !actor.HasRole(Роли.Наблюдатель_услуг_связи, EmployeeRoleScope.Global))
             return (false, false);
-        var grants = await connection.QuerySingleAsync<Grants>(Command(SQLQueries.SELECT_БилайнПрава, null, transaction, ct));
+        var grants = await connection.QuerySingleWithSqlContextAsync<Grants>(Command(SQLQueries.SELECT_БилайнПрава, null, transaction, ct));
         return (grants.CanRead, grants.CanRead && grants.CanUpdate && (administrator || grants.NamedWriter));
     }
 
     private static Task<BeelineContract?> ReadContractAsync(DbConnection connection, DbTransaction? transaction,
         string number, CancellationToken ct) =>
-        connection.QuerySingleOrDefaultAsync<BeelineContract>(Command(string.Format(CultureInfo.InvariantCulture,
+        connection.QuerySingleOrDefaultWithSqlContextAsync<BeelineContract>(Command(string.Format(CultureInfo.InvariantCulture,
             SQLQueries.SELECT_БилайнКарточка, transaction is null ? "" : "WITH (UPDLOCK,HOLDLOCK)"),
             new { id = Key(number), beeline = (int)Лица.Билайн }, transaction, ct));
 

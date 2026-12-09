@@ -23,9 +23,7 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            var rows = required
-                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd))
-                : await db.RunDbAsync(c => c.QueryAsync(cmd));
+            var rows = await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd));
             if (rows is null)
                 return [];
             return rows
@@ -65,9 +63,7 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, parameters, cancellationToken: ct);
         try
         {
-            var rows = required
-                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd))
-                : await db.RunDbAsync(c => c.QueryAsync(cmd));
+            var rows = await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync(cmd));
             if (rows is null)
                 return [];
             return rows
@@ -96,9 +92,7 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            return required
-                ? await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.ExecuteScalarAsync<int>(cmd))
-                : await db.RunDbAsync(c => c.ExecuteScalarAsync<int>(cmd));
+            return await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.ExecuteScalarAsync<int>(cmd));
         }
         catch (SqlException ex) when (!required && DbManager.IsConnectivityError(ex))
         {
@@ -116,7 +110,7 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            var rows = await db.RunDbAsync(c => c.QueryAsync<(object?, string?)>(cmd));
+            var rows = await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync<(object?, string?)>(cmd));
             if (rows is null)
                 return [];
             return rows.Select(r => (r.Item1, r.Item2)).ToList();
@@ -137,7 +131,7 @@ public static class DynamicSql
         var cmd = new CommandDefinition(sql, param, cancellationToken: ct);
         try
         {
-            var rows = await db.RunDbAsync(c => c.QueryAsync<(object?, string?, string?)>(cmd));
+            var rows = await db.RunDbAsync(cmd.CommandText, cmd.Parameters, c => c.QueryAsync<(object?, string?, string?)>(cmd));
             if (rows is null)
                 return [];
             return rows.Select(r => (r.Item1, r.Item2, r.Item3)).ToList();
@@ -152,11 +146,9 @@ public static class DynamicSql
     /// Выполняет не-запрос (DELETE/INSERT/UPDATE) и возвращает количество затронутых строк.
     /// </summary>
     public static async Task<int> ExecuteAsync(
-        DbManager db, string sql, object? param = null, CancellationToken ct = default, bool withErrorContext = false)
+        DbManager db, string sql, object? param = null, CancellationToken ct = default)
     {
         var cmd = new CommandDefinition(sql, param, commandType: CommandType.Text, cancellationToken: ct);
-        return withErrorContext
-            ? await db.RunDbAsync(sql, param, c => c.ExecuteAsync(cmd))
-            : await db.RunDbAsync(c => c.ExecuteAsync(cmd));
+        return await db.RunDbAsync(sql, param, c => c.ExecuteAsync(cmd));
     }
 }
