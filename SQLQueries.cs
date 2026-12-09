@@ -1004,12 +1004,24 @@ VALUES ({0}, @КодОборудования, {1}, {2}, {3})";
 
     /// <summary>Полная проекция FinderTel с ограничением видимости по рабочему представлению номеров.</summary>
     public const string SELECT_FinderTel = """
-        SELECT F.КодТелефонногоНомера AS Id,F.ТелефонныйНомер AS ShortNumber,F.ПолныйНомер AS FullNumber,
-               F.КодТипаТелефонныхНомеров AS PhoneTypeId,F.Абонент AS Subscriber,F.КодОборудованияПодключения AS ConnectionEquipmentId
+        SELECT F.КодТелефонногоНомера AS Id,          -- ключ выбора номера
+               F.ТелефонныйНомер AS ShortNumber,     -- короткий номер
+               F.ПолныйНомер AS FullNumber,          -- полный номер
+               F.КодТипаТелефонныхНомеров AS PhoneTypeId, -- тип номера
+               F.Абонент AS Subscriber,             -- подпись абонента из функции допуска
+               T0.КодСотрудника AS SubscriberEmployeeId, -- адресат карточки сотрудника
+               F.КодОборудованияПодключения AS ConnectionEquipmentId, -- подпись оборудования подключения
+               L.КодРасположения AS ConnectionLocationId -- адресат карточки расположения
         FROM
         """ + " " + PhoneNumberCandidateSource + """
          F
         JOIN dbo.vwТелефонныеНомераИзменение T0 ON T0.КодТелефонногоНомера=F.КодТелефонногоНомера
+        OUTER APPLY (
+            SELECT TOP (1) R.КодРасположения -- последнее расположение оборудования подключения
+            FROM dbo.ОборудованиеРасположение R
+            WHERE R.КодОборудования=F.КодОборудованияПодключения
+            ORDER BY R.От DESC
+        ) L
         WHERE 1=1
         """;
 

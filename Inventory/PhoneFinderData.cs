@@ -30,7 +30,14 @@ public sealed class FinderTelRow
     public string? FullNumber { get; init; }
     public int? PhoneTypeId { get; init; }
     public string? Subscriber { get; init; }
+
+    /// <summary>Сотрудник, указанный на телефонном номере, не текущий владелец фильтра.</summary>
+    public int? SubscriberEmployeeId { get; init; }
+
     public int? ConnectionEquipmentId { get; init; }
+
+    /// <summary>Последнее расположение именно оборудования подключения.</summary>
+    public int? ConnectionLocationId { get; init; }
 }
 
 /// <summary>Название и иконка типа номера.</summary>
