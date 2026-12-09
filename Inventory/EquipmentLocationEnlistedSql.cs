@@ -1,3 +1,4 @@
+using Clayzor.Lib.DALC;
 using System.Data;
 using System.Data.Common;
 using System.Text;
@@ -23,7 +24,7 @@ internal static class EquipmentLocationEnlistedSql
     internal static async Task<int[]> ReadPlanAsync(DbConnection connection, DbTransaction? transaction,
         EquipmentLocationPeriod location, CancellationToken ct)
     {
-        var rows = (await connection.QueryAsync<PropagationTarget>(new CommandDefinition(
+        var rows = (await connection.QueryWithSqlContextAsync<PropagationTarget>(new CommandDefinition(
             SQLQueries.SELECT_ОборудованиеРасположениеПереносSim,
             new { КодОборудования = location.EquipmentId, От = location.FromUtc, КодРасположения = location.LocationId },
             transaction, commandType: CommandType.Text, cancellationToken: ct))).ToArray();

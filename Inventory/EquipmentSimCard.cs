@@ -158,8 +158,16 @@ public sealed class EquipmentSimCard
     /// <summary>Читает один защищённый снимок SIM после серверной проверки права вызывающим сервисом.</summary>
     public static async Task<EquipmentSimCard?> ReadEditorSnapshotAsync(DbManager db, int equipmentId)
     {
-        var row = await RunProtectedAsync(db, connection => connection.QuerySingleOrDefaultAsync<EditorRow>(
-            SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId }), write: false);
+        EditorRow? row;
+        try
+        {
+            row = await db.RunDbAsync(connection => connection.QuerySingleOrDefaultWithSqlContextAsync<EditorRow>(
+                new CommandDefinition(SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId })));
+        }
+        catch (DbException)
+        {
+            throw new EquipmentSimStorageException(false);
+        }
         var snapshot = MaterializeSnapshot(row);
         if (snapshot is not null)
             snapshot.EditorVersion = snapshot.CaptureVersion();
@@ -229,7 +237,7 @@ public sealed class EquipmentSimCard
 
         if (duplicateEquipmentId is int retiredId)
         {
-            var retired = await connection.QuerySingleOrDefaultAsync<Equipment>(new CommandDefinition(
+            var retired = await connection.QuerySingleOrDefaultWithSqlContextAsync<Equipment>(new CommandDefinition(
                 SQLQueries.SELECT_ID_Оборудование, new { Id = retiredId }, transaction, cancellationToken: ct));
             if (retired?.Id != retiredId || retired.WriteOffAtUtc != activated)
                 throw SimWriteConflict();
@@ -267,14 +275,14 @@ public sealed class EquipmentSimCard
     }
 
     private static async Task<EquipmentSimCard?> ReadEnlistedSnapshotAsync(DbConnection connection, DbTransaction? transaction,
-        int equipmentId, CancellationToken ct) => MaterializeSnapshot(await connection.QuerySingleOrDefaultAsync<EditorRow>(
+        int equipmentId, CancellationToken ct) => MaterializeSnapshot(await connection.QuerySingleOrDefaultWithSqlContextAsync<EditorRow>(
         new CommandDefinition(SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId }, transaction,
             commandType: CommandType.Text, cancellationToken: ct)));
 
     private static async Task RunEnlistedWriteAsync(DbConnection connection, DbTransaction transaction,
         EquipmentPhoneSaveCommand command, CancellationToken ct)
     {
-        var status = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(command.Sql, command.Parameters, transaction,
+        var status = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(command.Sql, command.Parameters, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         if (status == -1)
             throw new EquipmentSimWriteRejectedException("Дубликат SIM изменился или уже списан. Сверьте актуальные данные.");

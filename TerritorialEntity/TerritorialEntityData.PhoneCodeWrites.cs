@@ -51,15 +51,15 @@ public static partial class TerritorialEntityData
                 {
                     var fresh = await Employee.GetCurrentWithRolesAsync(connection, transaction, principal, ct);
                     EnsurePhoneActor(fresh, employeeId);
-                    var rights = await connection.QuerySingleAsync<TerritorialEntityAccess>(
+                    var rights = await connection.QuerySingleWithSqlContextAsync<TerritorialEntityAccess>(
                         new CommandDefinition(TerritorialEntitySql.Access, transaction: transaction, cancellationToken: ct));
                     if (!PhoneGrant(rights, kind)) throw Denied();
                     await CheckPhoneProposalAsync(connection, transaction, original, draft, key, ct);
                     if (deleting)
-                        await connection.ExecuteAsync(new CommandDefinition(TerritorialEntitySql.PhoneDelete, key,
+                        await connection.ExecuteWithSqlContextAsync(new CommandDefinition(TerritorialEntitySql.PhoneDelete, key,
                             transaction, cancellationToken: ct));
                     else
-                        await connection.ExecuteAsync(new CommandDefinition(
+                        await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
                             kind == PhoneInsertKind ? TerritorialEntitySql.PhoneInsert : TerritorialEntitySql.PhoneUpdate,
                             new { key.Code, draft!.TerritoryId, Length = (byte)draft.Length, draft.TypeId, Comment = Ansi(draft.Comment, 100) },
                             transaction, cancellationToken: ct));
@@ -91,17 +91,17 @@ public static partial class TerritorialEntityData
     private static async Task<bool> CheckPhoneProposalAsync(DbConnection connection, DbTransaction? transaction,
         PhoneCodeEntityRecord? original, PhoneCodeEntityRecord? draft, object key, CancellationToken ct)
     {
-        var current = await connection.QuerySingleOrDefaultAsync<PhoneCodeEntityRecord>(new CommandDefinition(
+        var current = await connection.QuerySingleOrDefaultWithSqlContextAsync<PhoneCodeEntityRecord>(new CommandDefinition(
             string.Format(TerritorialEntitySql.PhoneRead, transaction is null ? "" : RowLock), key, transaction, cancellationToken: ct));
         if (original is null && current is not null)
             throw new TerritorialEntityRuleException("Такой телефонный код уже существует.");
         if (current != original) throw Changed();
         if (draft is null) return true;
-        var territory = await connection.QuerySingleAsync<int>(new CommandDefinition(TerritorialEntitySql.PhoneTerritoryCheck,
+        var territory = await connection.QuerySingleWithSqlContextAsync<int>(new CommandDefinition(TerritorialEntitySql.PhoneTerritoryCheck,
             new { draft.TerritoryId, Types = PhoneTerritoryTypes }, transaction, cancellationToken: ct));
         if (territory != 1)
             throw new TerritorialEntityRuleException("Выбранная территория отсутствует или не подходит для телефонного кода.");
-        var phoneType = await connection.QuerySingleAsync<int>(new CommandDefinition(TerritorialEntitySql.PhoneTypeCheck,
+        var phoneType = await connection.QuerySingleWithSqlContextAsync<int>(new CommandDefinition(TerritorialEntitySql.PhoneTypeCheck,
             new { draft.TypeId }, transaction, cancellationToken: ct));
         if (phoneType != 1) throw new TerritorialEntityRuleException("Тип телефонной связи не найден.");
         return true;

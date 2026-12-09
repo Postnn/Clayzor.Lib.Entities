@@ -208,8 +208,8 @@ public static class NumPoolData
         EnsureOriginal(original, await ReadAsync(connection, tx, number, ct));
         var id = new { Id = Ansi(number, 20) };
         foreach (var table in Tables)
-            await connection.ExecuteAsync(new CommandDefinition(Format(SQLQueries.DELETE_NumPoolAllLinks, table.Name), id, tx, cancellationToken: ct));
-        await connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_NumPoolHeader, id, tx, cancellationToken: ct));
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(Format(SQLQueries.DELETE_NumPoolAllLinks, table.Name), id, tx, cancellationToken: ct));
+        await connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.DELETE_NumPoolHeader, id, tx, cancellationToken: ct));
         if (await ReadAsync(connection, tx, number, ct) is not null)
             throw new NumPoolConflict("База не подтвердила удаление номера ТфОП.");
     }
@@ -218,13 +218,16 @@ public static class NumPoolData
     {
         var sql = string.Join(Environment.NewLine, Format(SQLQueries.SELECT_NumPoolHeader, tx is null ? "" : "WITH (UPDLOCK,HOLDLOCK)"),
             SQLQueries.SELECT_NumPoolConnections, SQLQueries.SELECT_NumPoolEmployees, SQLQueries.SELECT_NumPoolCustomers, SQLQueries.SELECT_NumPoolPhones);
-        using var batch = await connection.QueryMultipleAsync(new CommandDefinition(sql, new { Id = Ansi(number, 20) }, tx, cancellationToken: ct));
-        var header = await batch.ReadSingleOrDefaultAsync<NumPoolHeader>();
-        var connections = (await batch.ReadAsync<NumPoolLink>()).AsList();
-        var employees = (await batch.ReadAsync<NumPoolLink>()).AsList();
-        var customers = (await batch.ReadAsync<NumPoolLink>()).AsList();
-        var phones = (await batch.ReadAsync<NumPoolLink>()).AsList();
-        return header is null ? null : new(header, connections, employees, customers, phones);
+        var command = new CommandDefinition(sql, new { Id = Ansi(number, 20) }, tx, cancellationToken: ct);
+        return await connection.QueryMultipleWithSqlContextAsync<NumPoolSnapshot?>(command, async batch =>
+        {
+            var header = await batch.ReadSingleOrDefaultAsync<NumPoolHeader>();
+            var connections = (await batch.ReadAsync<NumPoolLink>()).AsList();
+            var employees = (await batch.ReadAsync<NumPoolLink>()).AsList();
+            var customers = (await batch.ReadAsync<NumPoolLink>()).AsList();
+            var phones = (await batch.ReadAsync<NumPoolLink>()).AsList();
+            return header is null ? null : new(header, connections, employees, customers, phones);
+        });
     }
 
     internal static async Task<NumPoolHeader> SaveHeaderAsync(DbConnection connection, DbTransaction tx,
@@ -242,7 +245,7 @@ public static class NumPoolData
     }
 
     private static Task<int> WriteHeaderAsync(DbConnection connection, DbTransaction tx, string sql, NumPoolHeader header, CancellationToken ct) =>
-        connection.ExecuteAsync(new CommandDefinition(sql, new
+        connection.ExecuteWithSqlContextAsync(new CommandDefinition(sql, new
         {
             Id = Ansi(header.Number, 20), header.CapacityId, IncomingFor = Ansi(header.IncomingFor, 300),
             IncomingTo = Ansi(header.IncomingTo, 50), Notes = Ansi(header.Notes, 300), Control = (byte)header.Control!.Value,
@@ -252,13 +255,13 @@ public static class NumPoolData
         IReadOnlyList<int> removed, IReadOnlyList<NumPoolLink> added, CancellationToken ct)
     {
         foreach (var keys in removed.Chunk(BatchSize))
-            await connection.ExecuteAsync(new CommandDefinition(Format(SQLQueries.DELETE_NumPoolLinks, table.Name, table.Key),
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(Format(SQLQueries.DELETE_NumPoolLinks, table.Name, table.Key),
                 new { Id = Ansi(number, 20), Keys = keys }, tx, cancellationToken: ct));
         foreach (var batch in added.Chunk(BatchSize))
         {
             await EnsureKeysAsync(connection, tx, table.Kind, batch.Select(link => link.Id).ToArray(), ct);
             var (sql, parameters) = BuildLinkInsert(number, table, batch);
-            await connection.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: ct));
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: ct));
         }
     }
 
@@ -281,7 +284,7 @@ public static class NumPoolData
 
     private static async Task EnsureKeysAsync(DbConnection connection, DbTransaction tx, NumPoolKind kind, int[] keys, CancellationToken ct)
     {
-        var ids = await connection.QueryAsync<int>(new CommandDefinition(Format(SQLQueries.SELECT_NumPoolLinkKeys, Source(kind)),
+        var ids = await connection.QueryWithSqlContextAsync<int>(new CommandDefinition(Format(SQLQueries.SELECT_NumPoolLinkKeys, Source(kind)),
             new { Keys = keys }, tx, cancellationToken: ct));
         if (!keys.ToHashSet().SetEquals(ids)) throw new NumPoolConflict("Выбранная ёмкость или связь больше недоступна.");
     }

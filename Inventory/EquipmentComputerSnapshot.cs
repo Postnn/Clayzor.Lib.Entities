@@ -152,7 +152,7 @@ public sealed class EquipmentComputerSnapshot
         {
             throw new EquipmentComputerWriteRejectedException("Суммарный объём компонентов превышает допустимое значение.");
         }
-        var proof = await connection.QuerySingleOrDefaultAsync<ComputerWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<ComputerWriteProof>(new CommandDefinition(
             SQLQueries.UPDATE_КомпьютерыEnlisted, parameters, transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch
         {

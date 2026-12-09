@@ -1,3 +1,4 @@
+using Clayzor.Lib.DALC;
 using System.Data;
 using System.Data.Common;
 using System.Data.SqlTypes;
@@ -12,7 +13,7 @@ internal static class EquipmentPeriodWrite
     internal static async Task<int> ExecuteAsync(DbConnection connection, DbTransaction transaction, string sql,
         object parameters, int equipmentId, CancellationToken ct, Func<int, string?>? explainRefusal = null)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<PeriodWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<PeriodWriteProof>(new CommandDefinition(
             sql, parameters, transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = (proof?.Status is int status ? explainRefusal?.Invoke(status) : null) ?? (proof?.Status switch
         {

@@ -129,7 +129,7 @@ public sealed class EquipmentSimService
 
     internal async Task<int> SaveEnlistedAsync(DbConnection connection, DbTransaction transaction, CancellationToken ct)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<SimServiceWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<SimServiceWriteProof>(new CommandDefinition(
             SQLQueries.UPDATE_SIMКартыДопУслугиСотОператораEnlisted, WriteParameters(), transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch

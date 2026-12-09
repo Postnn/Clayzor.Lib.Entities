@@ -189,7 +189,7 @@ public sealed class LocalNetworkPort
         {
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             RequireEmployee(await Employee.GetCurrentAsync(connection, transaction, principal, ct), expectedEmployeeId);
-            var status = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(sql, parameters, transaction,
+            var status = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(sql, parameters, transaction,
                 commandType: CommandType.Text, cancellationToken: ct));
             CheckSaveStatus(status);
             await transaction.CommitAsync(ct);

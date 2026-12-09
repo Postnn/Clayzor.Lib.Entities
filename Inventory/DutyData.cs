@@ -23,7 +23,7 @@ public static class DutyData
     /// <summary>Возвращает первый пробел в расписании, начиная с серверного дня.</summary>
     public static async Task<DateOnly> NextDayAsync(DbManager db, DateOnly today, CancellationToken ct)
     {
-        var value = await db.RunDbAsync(connection => connection.QuerySingleAsync<DateTime>(
+        var value = await db.RunDbAsync(connection => connection.QuerySingleWithSqlContextAsync<DateTime>(
             Command(SQLQueries.SELECT_ДежурствоСвободныйДень, new { today = AsDate(today) }, null, ct)));
         return DateOnly.FromDateTime(value);
     }
@@ -55,7 +55,7 @@ public static class DutyData
             DutyRow saved;
             try
             {
-                var currentActor = await connection.QuerySingleOrDefaultAsync<Employee>(Command(
+                var currentActor = await connection.QuerySingleOrDefaultWithSqlContextAsync<Employee>(Command(
                     SQLQueries.SELECT_ТекущийСотрудникПоPrincipal, new { WindowsPrincipal = principal }, transaction, ct));
                 if (currentActor?.Id != expectedActor)
                     throw new DutyRejectedException("Не удалось подтвердить текущего сотрудника.", kind: DutyRejectionKind.AccessDenied);
@@ -64,7 +64,7 @@ public static class DutyData
                     saved = await SaveFactAsync(connection, transaction, context, current!, draft, date, ct);
                 else
                 {
-                    await connection.ExecuteAsync(Command(original is null ? SQLQueries.INSERT_Дежурство : SQLQueries.UPDATE_ДежурствоПлан,
+                    await connection.ExecuteWithSqlContextAsync(Command(original is null ? SQLQueries.INSERT_Дежурство : SQLQueries.UPDATE_ДежурствоПлан,
                         new { date = AsDate(date), engineerId = draft.PlannedId }, transaction, ct));
                     saved = await RequireRowAsync(connection, transaction, date, ct);
                     if (saved.PlannedId != draft.PlannedId || saved.Closed != 0)
@@ -152,14 +152,14 @@ public static class DutyData
             {
                 if (intervals.Count != 1 || await HasOtherDutyAsync(connection, transaction, date, oldEmployee, oldDay, ct))
                     throw new DutyRejectedException("Прежний отгул нельзя однозначно связать с этим дежурством.");
-                await connection.ExecuteAsync(Command(SQLQueries.DELETE_ДежурствоОтгул,
+                await connection.ExecuteWithSqlContextAsync(Command(SQLQueries.DELETE_ДежурствоОтгул,
                     new { intervalId = intervals[0] }, transaction, ct));
                 if ((await FindIntervalsAsync(connection, transaction, oldEmployee, oldDay, ct)).Count != 0)
                     throw new DutyRejectedException("База не подтвердила удаление прежнего отгула.");
             }
         }
 
-        await connection.ExecuteAsync(Command(SQLQueries.UPDATE_ДежурствоФакт,
+        await connection.ExecuteWithSqlContextAsync(Command(SQLQueries.UPDATE_ДежурствоФакт,
             new { date = AsDate(date), actualId = actual, timeOff = timeOff.HasValue ? AsDate(timeOff.Value) : (DateTime?)null,
                 close = (byte)(draft.Close ? 1 : 0) }, transaction, ct));
         var saved = await RequireRowAsync(connection, transaction, date, ct);
@@ -173,7 +173,7 @@ public static class DutyData
             if ((await FindIntervalsAsync(connection, transaction, employeeId, nextDay, ct)).Count != 0 ||
                 await HasOtherDutyAsync(connection, transaction, date, employeeId, nextDay, ct))
                 throw new DutyRejectedException("На эту дату уже зарегистрирован отгул за дежурство.");
-            await connection.ExecuteAsync(Command(SQLQueries.INSERT_ДежурствоОтгул,
+            await connection.ExecuteWithSqlContextAsync(Command(SQLQueries.INSERT_ДежурствоОтгул,
                 new { employeeId, timeOff = next }, transaction, ct));
             if ((await FindIntervalsAsync(connection, transaction, employeeId, nextDay, ct)).Count != 1)
                 throw new DutyRejectedException("База ЗаявкиIT не подтвердила запись отгула.");
@@ -183,10 +183,10 @@ public static class DutyData
     }
 
     private static Task<DutyContext> ReadContextAsync(DbConnection connection, DbTransaction? transaction, CancellationToken ct) =>
-        connection.QuerySingleAsync<DutyContext>(Command(SQLQueries.SELECT_ДежурствоКонтекст, null, transaction, ct));
+        connection.QuerySingleWithSqlContextAsync<DutyContext>(Command(SQLQueries.SELECT_ДежурствоКонтекст, null, transaction, ct));
 
     private static Task<DutyRow?> ReadRowAsync(DbConnection connection, DbTransaction? transaction, DateOnly date, CancellationToken ct) =>
-        connection.QuerySingleOrDefaultAsync<DutyRow>(Command(
+        connection.QuerySingleOrDefaultWithSqlContextAsync<DutyRow>(Command(
             string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_ДежурствоКарточка, transaction is null ? "" : WriteLock),
             new { date = AsDate(date) }, transaction, ct));
 
@@ -195,7 +195,7 @@ public static class DutyData
 
     private static Task<bool> IsWorkDayAsync(DbConnection connection, DbTransaction? transaction, DateOnly date,
         int employeeId, CancellationToken ct) =>
-        connection.QuerySingleAsync<bool>(Command(SQLQueries.SELECT_ДежурствоРабочийДень,
+        connection.QuerySingleWithSqlContextAsync<bool>(Command(SQLQueries.SELECT_ДежурствоРабочийДень,
             new { date = AsDate(date), employeeId, fallbackTerritory = (int)Территории.Российская_Федерация }, transaction, ct));
 
     private static Task<IEnumerable<DutyEngineer>> FindEngineersAsync(DbConnection connection, DbTransaction? transaction,
@@ -203,7 +203,7 @@ public static class DutyData
     {
         search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         var escaped = search?.Replace("~", "~~").Replace("%", "~%").Replace("_", "~_").Replace("[", "~[");
-        return connection.QueryAsync<DutyEngineer>(Command(SQLQueries.SELECT_ДежурствоИнженеры,
+        return connection.QueryWithSqlContextAsync<DutyEngineer>(Command(SQLQueries.SELECT_ДежурствоИнженеры,
             new { month = new DateTime(date.Year, date.Month, 1), id, limit = Math.Clamp(limit, 1, 101),
                 search = escaped is null ? null : $"%{escaped}%",
                 code = int.TryParse(search, out var numeric) ? numeric : (int?)null,
@@ -212,12 +212,12 @@ public static class DutyData
 
     private static async Task<IReadOnlyList<int>> FindIntervalsAsync(DbConnection connection, DbTransaction transaction,
         int employeeId, DateOnly timeOff, CancellationToken ct) =>
-        (await connection.QueryAsync<int>(Command(SQLQueries.SELECT_ДежурствоИнтервалыОтгула,
+        (await connection.QueryWithSqlContextAsync<int>(Command(SQLQueries.SELECT_ДежурствоИнтервалыОтгула,
             new { employeeId, timeOff = AsDate(timeOff) }, transaction, ct))).AsList();
 
     private static Task<bool> HasOtherDutyAsync(DbConnection connection, DbTransaction transaction, DateOnly date,
         int employeeId, DateOnly timeOff, CancellationToken ct) =>
-        connection.QuerySingleAsync<bool>(Command(SQLQueries.SELECT_ДежурствоДругойВладелецОтгула,
+        connection.QuerySingleWithSqlContextAsync<bool>(Command(SQLQueries.SELECT_ДежурствоДругойВладелецОтгула,
             new { employeeId, timeOff = AsDate(timeOff), date = AsDate(date) }, transaction, ct));
 
     private static DateTime AsDate(DateOnly value) => value.ToDateTime(TimeOnly.MinValue);

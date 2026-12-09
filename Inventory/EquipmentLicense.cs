@@ -112,7 +112,7 @@ public sealed class EquipmentLicense
 
     internal async Task<int> SaveEnlistedAsync(DbConnection connection, DbTransaction transaction, CancellationToken ct)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<LicenseWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<LicenseWriteProof>(new CommandDefinition(
             SQLQueries.UPDATE_SoftEnlisted, WriteParameters(), transaction, commandType: CommandType.Text, cancellationToken: ct));
         if (proof?.ConfirmedEquipmentId == 0)
             throw new EquipmentLicenseWriteRejectedException("Лицензия изменилась или база не подтвердила запись. Обновите данные.");

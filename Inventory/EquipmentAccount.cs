@@ -94,7 +94,7 @@ public sealed class EquipmentAccount
             _ => throw new ArgumentOutOfRangeException(nameof(change)),
         };
         var deleting = change == EquipmentAccountChange.Delete;
-        var affected = await connection.ExecuteScalarAsync<int>(new CommandDefinition(sql, WriteParameters(equipmentId, login, deleting),
+        var affected = await connection.ExecuteScalarWithSqlContextAsync<int>(new CommandDefinition(sql, WriteParameters(equipmentId, login, deleting),
             transaction, commandType: CommandType.Text, cancellationToken: ct));
         if (affected != 1)
             throw new EquipmentAccountWriteRejectedException("База не подтвердила изменение одной учётной записи.");
@@ -177,7 +177,7 @@ public sealed class EquipmentAccount
 
     private static Task<EquipmentAccount?> ReadSnapshotAsync(
         DbConnection connection, int equipmentId, string login, DbTransaction? transaction = null, CancellationToken ct = default) =>
-        connection.QuerySingleOrDefaultAsync<EquipmentAccount>(new CommandDefinition(
+        connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentAccount>(new CommandDefinition(
             string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_ОборудованиеУчётнаяЗаписьСнимок,
                 transaction is null ? "" : "WITH (UPDLOCK, HOLDLOCK)"),
             new { EquipmentId = equipmentId, Login = login }, transaction, commandType: CommandType.Text, cancellationToken: ct));

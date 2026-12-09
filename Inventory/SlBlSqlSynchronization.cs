@@ -49,7 +49,7 @@ public sealed class SlBlSqlSynchronization(DbManager db, string? principal, ISlB
             throw new SlBlNotDispatchedException("Команда не отправлена. Изменились права или исходный список.");
 
         ct.ThrowIfCancellationRequested();
-        await db.RunDbAsync(connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.SP_SlBlSynchronize,
+        await db.RunDbAsync(connection => connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.SP_SlBlSynchronize,
             new { AddressSet = intent.Address, BlockSet = (byte)intent.Kind, SlBl = intent.Desired },
             commandType: CommandType.StoredProcedure, commandTimeout: 180, cancellationToken: ct)));
     }
