@@ -4741,5 +4741,93 @@ ELSE
     /// <summary>Изменение территории расположения.</summary>
     internal const string UPDATE_LocationTerritory = "UPDATE dbo.vwРасположения SET КодТерритории=@TerritoryId WHERE КодРасположения=@Id;";
 
+    /// <summary>Карточка розетки по идентификатору.</summary>
+    internal const string SELECT_LocationSocketById = """
+        SELECT КодРозетки AS Id,                 -- код розетки
+               КодРасположения AS LocationId,    -- расположение
+               Розетка AS Name,                  -- наименование
+               CONVERT(bit,Работает) AS IsActive, -- работает
+               ISNULL(Примечание,'') AS Notes,   -- примечание
+               vwРозетки.Изменил AS ChangedBy,             -- изменил ID
+               Сотрудники.Сотрудник AS ChangedByName, -- изменил ФИО
+               vwРозетки.Изменено AS ChangedAt             -- изменено UTC
+        FROM dbo.vwРозетки
+        LEFT JOIN dbo.Сотрудники ON Сотрудники.КодСотрудника=vwРозетки.Изменил
+        WHERE КодРозетки=@Id;
+        """;
+
+    /// <summary>Подключения розетки для read-only поля.</summary>
+    internal const string SELECT_LocationSocketConnection = """
+        SELECT socket.КодРозетки AS Id, socket.Розетка AS SocketName, CONVERT(bit,socket.Работает) AS IsActive,
+               ISNULL(socket.Примечание,'') AS Notes,
+               phone.КодТелефонногоНомера AS PhoneId, ISNULL(phone.ПолныйНомер,'') AS PhoneNumber,
+               phoneEmployee.КодСотрудника AS PhoneEmployeeId, ISNULL(phoneEmployee.Сотрудник,'') AS PhoneEmployee,
+               ISNULL(phone.Подключено,'') AS PhoneConnected,
+               network.КодЛокальнойСети AS NetworkId,
+               ISNULL(equipment.СетевоеИмя+'_'+CONVERT(varchar,network.Порт),'') AS NetworkNamePort,
+               networkEmployee.КодСотрудника AS NetworkEmployeeId, ISNULL(networkEmployee.Сотрудник,'') AS NetworkEmployee,
+               ISNULL(network.Подключено,'') AS NetworkConnected,
+               socket.Изменил AS ChangedBy, ISNULL(changed.Сотрудник,'') AS ChangedByName, socket.Изменено AS ChangedAt
+        FROM dbo.vwРозетки socket
+        LEFT JOIN dbo.vwТелефонныеНомера phone ON phone.КодРозетки=socket.КодРозетки
+        LEFT JOIN dbo.Сотрудники phoneEmployee ON phoneEmployee.КодСотрудника=phone.КодСотрудника
+        LEFT JOIN dbo.vwЛокальнаяСеть network ON network.КодРозетки=socket.КодРозетки
+        LEFT JOIN dbo.vwОборудование equipment ON equipment.КодОборудования=network.КодОборудования
+        LEFT JOIN dbo.Сотрудники networkEmployee ON networkEmployee.КодСотрудника=network.КодСотрудника
+        LEFT JOIN dbo.Сотрудники changed ON changed.КодСотрудника=socket.Изменил
+        WHERE socket.КодРозетки=@Id;
+        """;
+
+    /// <summary>Допустимые расположения для перемещения розетки.</summary>
+    public const string SELECT_LocationMoveDestinations = """
+        SELECT TOP (@LimitPlusOne) КодРасположения AS Id, -- код расположения
+               РасположениеPath1 AS Name                 -- полный путь
+        FROM dbo.vwРасположения
+        WHERE РабочееМесто IN (0,1,2,3,4,5) AND Закрыто=0
+          AND (@Search='' OR Расположение LIKE '%'+@Search+'%' OR РасположениеPath1 LIKE '%'+@Search+'%')
+        ORDER BY L;
+        """;
+
+    /// <summary>Расположение для перемещения по коду.</summary>
+    public const string SELECT_LocationMoveDestinationById = """
+        SELECT КодРасположения AS Id, РасположениеPath1 AS Name
+        FROM dbo.vwРасположения WHERE КодРасположения=@Id;
+        """;
+
+    /// <summary>Проверка допустимого расположения для перемещения.</summary>
+    internal const string SELECT_LocationMoveDestinationAllowed = """
+        SELECT COUNT(*) FROM dbo.vwРасположения
+        WHERE КодРасположения=@LocationId AND РабочееМесто IN (0,1,2,3,4,5) AND Закрыто=0;
+        """;
+
+    /// <summary>Создание розетки и возврат постоянного ключа.</summary>
+    internal const string INSERT_LocationSocket = """
+        INSERT dbo.vwРозетки (КодРасположения,Розетка,Работает,Примечание)
+        VALUES (@LocationId,@Name,@IsActive,@Notes);
+        SELECT CONVERT(int,SCOPE_IDENTITY());
+        """;
+
+    /// <summary>Изменение розетки с проверкой исходного snapshot.</summary>
+    internal const string UPDATE_LocationSocket = """
+        UPDATE dbo.vwРозетки
+        SET Розетка=@Name,Работает=@IsActive,Примечание=@Notes
+        WHERE КодРозетки=@Id AND КодРасположения=@OriginalLocationId
+          AND Розетка=@OriginalName AND Работает=@OriginalIsActive AND Примечание=@OriginalNotes;
+        """;
+
+    /// <summary>Перемещение розетки после подтверждённого INSERT/UPDATE.</summary>
+    internal const string MOVE_LocationSocket = "UPDATE dbo.vwРозетки SET КодРасположения=@LocationId WHERE КодРозетки=@Id;";
+
+    /// <summary>Удаление розетки.</summary>
+    internal const string DELETE_LocationSocket = "DELETE dbo.vwРозетки WHERE КодРозетки=@Id;";
+
+    /// <summary>Проверка, что розетка не подключена и может быть возвращена.</summary>
+    internal const string SELECT_LocationSocketCanChoose = """
+        SELECT COUNT(*) FROM dbo.vwРозетки socket
+        WHERE socket.КодРозетки=@Id
+          AND NOT EXISTS(SELECT 1 FROM dbo.vwТелефонныеНомера phone WHERE phone.КодРозетки=socket.КодРозетки)
+          AND NOT EXISTS(SELECT 1 FROM dbo.vwЛокальнаяСеть network WHERE network.КодРозетки=socket.КодРозетки);
+        """;
+
     #endregion
 }
