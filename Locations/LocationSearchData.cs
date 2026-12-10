@@ -1,0 +1,103 @@
+using System.Globalization;
+using Clayzor.Lib.DALC;
+using Dapper;
+
+namespace Clayzor.Lib.Entities.Locations;
+
+/// <summary>Read-only доступ Search к расположениям и связанным спискам.</summary>
+public static class LocationSearchData
+{
+    /// <summary>Загружает видимый уровень дерева.</summary>
+    public static Task<IEnumerable<LocationTreeRow>> ReadTreeLevelAsync(DbManager db, int? parentId, CancellationToken ct) =>
+        db.QueryRequiredAsync<LocationTreeRow>(SQLQueries.SELECT_LocationsTreeLevel, new { ParentId = parentId }, ct);
+
+    /// <summary>Загружает полный счётчик и проекцию фильтра дерева.</summary>
+    public static async Task<LocationTreeSearch> ReadTreeFilterAsync(
+        DbManager db, string predicate, DynamicParameters parameters, int limit, CancellationToken ct)
+    {
+        var args = new DynamicParameters(parameters);
+        args.Add("Limit", limit);
+        return await db.RunDbAsync(async connection =>
+        {
+            using var result = await connection.QueryMultipleAsync(new CommandDefinition(
+                SQLQueries.SELECT_LocationsTreeFilter(predicate), args, cancellationToken: ct));
+            var total = await result.ReadSingleAsync<int>();
+            var rows = (await result.ReadAsync<LocationTreeRow>()).AsList();
+            return new LocationTreeSearch(total, rows);
+        });
+    }
+
+    /// <summary>Возвращает цепочку предков и сам выбранный узел.</summary>
+    public static async Task<IReadOnlyList<string>> ReadPathAsync(DbManager db, int id, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationsTreePath, new { Id = id }, ct))
+        .Select(key => key.ToString(CultureInfo.InvariantCulture)).ToArray();
+
+    /// <summary>Разрешает код розетки в код её расположения.</summary>
+    public static async Task<int?> ResolveSocketLocationAsync(DbManager db, int socketId, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationSocketLocation, new { Id = socketId }, ct)).FirstOrDefault();
+
+    /// <summary>Читает карточку расположения.</summary>
+    public static async Task<LocationDetails?> ReadLocationAsync(DbManager db, int id, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<LocationDetails>(SQLQueries.SELECT_LocationDetails, new { Id = id }, ct)).SingleOrDefault();
+
+    /// <summary>Читает ближайший принтер.</summary>
+    public static async Task<LocationNearestPrinter?> ReadNearestPrinterAsync(DbManager db, int left, int right, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<LocationNearestPrinter>(SQLQueries.SELECT_LocationNearestPrinter, new { L = left, R = right }, ct)).FirstOrDefault();
+
+    /// <summary>Читает работающих сотрудников для tooltip.</summary>
+    public static Task<IEnumerable<LocationWorkingEmployee>> ReadWorkingEmployeesAsync(DbManager db, int id, CancellationToken ct) =>
+        db.QueryRequiredAsync<LocationWorkingEmployee>(SQLQueries.SELECT_LocationWorkingEmployees, new { LocationId = id }, ct);
+
+    /// <summary>Читает личное состояние дерева.</summary>
+    public static async Task<LocationViewState?> LoadViewStateAsync(DbManager db, int clid, CancellationToken ct) =>
+        LocationViewState.Read((await db.QueryRequiredAsync<string>(SQLQueries.SELECT_LocationViewState, new { Clid = clid }, ct)).SingleOrDefault());
+
+    /// <summary>Сохраняет личное состояние дерева через существующее представление настроек.</summary>
+    public static Task SaveViewStateAsync(DbManager db, int clid, LocationViewState state, CancellationToken ct) =>
+        db.RunDbAsync(connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_LocationViewState,
+            new { Clid = clid, Value = state.Serialize() }, cancellationToken: ct)));
+
+    /// <summary>Загружает страницу розеток.</summary>
+    public static Task<LocationGridPage<LocationSocketRow>> ReadSocketsAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
+        ReadPageAsync<LocationSocketRow>(db, SQLQueries.SELECT_LocationSockets, id, orderBy, page, size, ct);
+
+    /// <summary>Загружает страницу локальной сети.</summary>
+    public static Task<LocationGridPage<LocationNetworkRow>> ReadNetworkAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
+        ReadPageAsync<LocationNetworkRow>(db, SQLQueries.SELECT_LocationNetwork, id, orderBy, page, size, ct);
+
+    /// <summary>Загружает страницу сотрудников.</summary>
+    public static Task<LocationGridPage<LocationEmployeeRow>> ReadEmployeesAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
+        ReadPageAsync<LocationEmployeeRow>(db, SQLQueries.SELECT_LocationEmployees, id, orderBy, page, size, ct);
+
+    /// <summary>Загружает страницу оборудования.</summary>
+    public static Task<LocationGridPage<LocationEquipmentRow>> ReadEquipmentAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
+        ReadPageAsync<LocationEquipmentRow>(db, SQLQueries.SELECT_LocationEquipment, id, orderBy, page, size, ct);
+
+    /// <summary>Загружает страницу расположений лиц с legacy permission fallback.</summary>
+    public static Task<LocationGridPage<LocationPersonRow>> ReadPersonsAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
+        ReadPageAsync<LocationPersonRow>(db, SQLQueries.SELECT_LocationPersons, id, orderBy, page, size, ct);
+
+    /// <summary>Строит SQL Server 2008 R2 страницу над подтверждённым источником.</summary>
+    public static string BuildPageSql(string sourceSql, string orderBy)
+    {
+        var source = sourceSql.Trim().TrimEnd(';');
+        return $"""
+        SELECT * FROM (
+            SELECT _src.*, ROW_NUMBER() OVER (ORDER BY {orderBy}) AS _rn
+            FROM ({source}) _src
+        ) _p WHERE _rn BETWEEN @__start AND @__end;
+        """;
+    }
+
+    private static async Task<LocationGridPage<T>> ReadPageAsync<T>(
+        DbManager db, string sourceSql, int id, string orderBy, int page, int size, CancellationToken ct)
+    {
+        var parameters = new DynamicParameters();
+        parameters.Add("LocationId", id);
+        parameters.Add("__start", (page - 1) * size + 1);
+        parameters.Add("__end", page * size);
+        var total = await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationGridCount(sourceSql.Trim().TrimEnd(';')), parameters, ct);
+        var rows = await db.QueryRequiredAsync<T>(BuildPageSql(sourceSql, orderBy), parameters, ct);
+        return new(rows.AsList(), total.First());
+    }
+}

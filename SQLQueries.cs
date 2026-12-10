@@ -4431,4 +4431,244 @@ ELSE
         WHERE НомерДоговора = @id;
         SELECT @@ROWCOUNT;
         """;
+
+    #region Locations Search
+
+    /// <summary>Общая проекция дерева расположений.</summary>
+    private const string LocationsTreeScope = """
+        WITH ScopeRows AS (
+            SELECT t.КодРасположения AS Id,                 -- код расположения
+                   t.Расположение AS Text,                 -- краткое наименование
+                   t.Parent AS ParentId,                   -- родительский код
+                   t.L AS [Left], t.R AS [Right],          -- границы nested set
+                   ISNULL(t.РасположениеPath1,'') AS LocationPath, -- полный путь
+                   CONVERT(int,t.РабочееМесто) AS WorkPlace, -- тип рабочего места
+                   CONVERT(int,t.Офис) AS Office,           -- признак офиса/серверной
+                   CONVERT(bit,t.Закрыто) AS Closed,        -- закрытое расположение
+                   ISNULL(workers.EmployeeCount,0) AS EmployeeCount, -- работающие сотрудники
+                   CONVERT(bit,CASE WHEN organized.КодРасположения IS NULL THEN 0 ELSE 1 END) AS OrganizedWorkplace,
+                   t.Изменил AS ChangedBy,                  -- код изменившего
+                   employee.Сотрудник AS ChangedByName,      -- имя изменившего
+                   t.Изменено AS ChangedAt                  -- UTC дата изменения
+            FROM dbo.vwРасположения t
+            LEFT JOIN dbo.vwРасположенияОрганизованыРабочиеМеста organized
+              ON organized.КодРасположения=t.КодРасположения
+            LEFT JOIN dbo.Сотрудники employee ON employee.КодСотрудника=t.Изменил
+            LEFT JOIN (
+                SELECT workplace.КодРасположения, COUNT(*) AS EmployeeCount
+                FROM dbo.РабочиеМеста workplace
+                JOIN dbo.Сотрудники employee ON employee.КодСотрудника=workplace.КодСотрудника
+                WHERE employee.Состояние=0
+                GROUP BY workplace.КодРасположения
+            ) workers ON workers.КодРасположения=t.КодРасположения
+        )
+        """;
+
+    private const string LocationsTreeChildren = """
+        CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM ScopeRows child WHERE child.ParentId=n.Id) THEN 1 ELSE 0 END) AS HasChildren
+        """;
+
+    /// <summary>Один уровень дерева без закрытых узлов.</summary>
+    internal static readonly string SELECT_LocationsTreeLevel = $"""
+        {LocationsTreeScope}
+        SELECT n.*, {LocationsTreeChildren}
+        FROM ScopeRows n
+        WHERE (n.ParentId=@ParentId OR (@ParentId IS NULL AND n.ParentId IS NULL)) AND n.Closed=0
+        ORDER BY n.[Left],n.Id;
+        """;
+
+    /// <summary>Путь от корня до выбранного расположения.</summary>
+    internal static readonly string SELECT_LocationsTreePath = $"""
+        {LocationsTreeScope}
+        SELECT ancestor.Id FROM ScopeRows ancestor JOIN ScopeRows target
+          ON ancestor.[Left]<=target.[Left] AND target.[Right]<=ancestor.[Right]
+        WHERE target.Id=@Id ORDER BY ancestor.[Left];
+        """;
+
+    /// <summary>Счётчик совпадений и до 100 совпадений с предками.</summary>
+    internal static string SELECT_LocationsTreeFilter(string predicate) => $"""
+        {LocationsTreeScope}
+        SELECT COUNT(*) FROM ScopeRows WHERE {predicate};
+        {LocationsTreeScope}, Matches AS (
+            SELECT TOP (@Limit) Id,[Left],[Right] FROM ScopeRows WHERE {predicate} ORDER BY [Left]
+        )
+        SELECT n.*, {LocationsTreeChildren},
+          CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM Matches m WHERE m.Id=n.Id) THEN 1 ELSE 0 END) AS IsMatch,
+          CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM Matches m WHERE n.[Left]<m.[Left] AND m.[Right]<n.[Right]) THEN 1 ELSE 0 END) AS HasMatchChildren
+        FROM ScopeRows n
+        WHERE EXISTS(SELECT 1 FROM Matches m WHERE n.[Left]<=m.[Left] AND m.[Right]<=n.[Right])
+        ORDER BY n.[Left],n.Id;
+        """;
+
+    /// <summary>Расположение розетки по её коду.</summary>
+    internal const string SELECT_LocationSocketLocation = """
+        SELECT TOP (1) КодРасположения AS LocationId -- расположение розетки
+        FROM dbo.vwРозетки WHERE КодРозетки=@Id ORDER BY КодРасположения;
+        """;
+
+    /// <summary>Карточка расположения и название территории.</summary>
+    internal const string SELECT_LocationDetails = """
+        SELECT l.КодРасположения AS Id,                 -- код расположения
+               l.Расположение AS Name,                  -- краткое наименование
+               ISNULL(l.РасположениеPath1,'') AS LocationPath, -- полный путь
+               l.Parent AS ParentId, l.L AS [Left], l.R AS [Right], -- иерархия
+               CONVERT(int,l.РабочееМесто) AS WorkPlace, -- рабочее место
+               CONVERT(int,l.Офис) AS Office,            -- офис/серверная
+               CONVERT(bit,l.Закрыто) AS Closed,         -- закрыто
+               l.КодТерритории AS TerritoryId,           -- код территории
+               territory.Территория AS TerritoryName,    -- наименование территории
+               l.Изменил AS ChangedBy, employee.Сотрудник AS ChangedByName, l.Изменено AS ChangedAt -- изменение
+        FROM dbo.vwРасположения l
+        LEFT JOIN dbo.Территории territory ON territory.КодТерритории=l.КодТерритории
+        LEFT JOIN dbo.Сотрудники employee ON employee.КодСотрудника=l.Изменил
+        WHERE l.КодРасположения=@Id;
+        """;
+
+    /// <summary>Ближайший принтер по nested-set границам.</summary>
+    internal const string SELECT_LocationNearestPrinter = """
+        DECLARE @NetworkName varchar(50)='', @LocationId int, @LocationPath varchar(500)='';
+        SET @NetworkName=dbo.fn_БлижайшийПринтер(@L,@R);
+        IF @NetworkName<>''
+            SELECT @LocationId=location.КодРасположения,@LocationPath=l.РасположениеPath1
+            FROM dbo.vwОборудование equipment
+            JOIN dbo.ОборудованиеРасположение location ON location.КодОборудования=equipment.КодОборудования
+            LEFT JOIN dbo.vwРасположения l ON l.КодРасположения=location.КодРасположения
+            WHERE equipment.СетевоеИмя=@NetworkName
+              AND NOT EXISTS(SELECT 1 FROM dbo.ОборудованиеРасположение later
+                             WHERE later.КодОборудования=equipment.КодОборудования AND later.От>location.От);
+        SELECT @NetworkName AS NetworkName, -- сетевое имя принтера
+               @LocationId AS LocationId,   -- расположение принтера
+               ISNULL(@LocationPath,'') AS LocationPath; -- путь расположения
+        """;
+
+    /// <summary>Работающие сотрудники расположения.</summary>
+    internal const string SELECT_LocationWorkingEmployees = """
+        SELECT workplace.КодСотрудника AS Id, -- код сотрудника
+               employee.Сотрудник AS Name     -- имя сотрудника
+        FROM dbo.РабочиеМеста workplace
+        JOIN dbo.Сотрудники employee ON employee.КодСотрудника=workplace.КодСотрудника
+        WHERE employee.Состояние=0 AND workplace.КодРасположения=@LocationId
+        ORDER BY employee.Сотрудник;
+        """;
+
+    /// <summary>Личное состояние дерева расположений.</summary>
+    internal const string SELECT_LocationViewState = "SELECT Значение FROM dbo.vwНастройки WHERE КодНастройкиКлиента=@Clid AND КодНастройкиОбщей=0 AND Параметр='InvLocTreeState';";
+
+    /// <summary>Сохранение личного состояния дерева расположений.</summary>
+    internal const string INSERT_LocationViewState = "INSERT dbo.vwНастройки (КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение) VALUES (@Clid,0,'InvLocTreeState',@Value);";
+
+    /// <summary>Розетки расположения с телефонными и сетевыми подключениями.</summary>
+    internal const string SELECT_LocationSockets = """
+        SELECT socket.КодРозетки AS Id,                 -- код розетки
+               socket.Розетка AS SocketName,            -- наименование розетки
+               CONVERT(bit,socket.Работает) AS IsActive, -- работает
+               ISNULL(socket.Примечание,'') AS Notes,   -- примечание
+               phone.КодТелефонногоНомера AS PhoneId,   -- телефонный номер ID
+               ISNULL(phone.ПолныйНомер,'') AS PhoneNumber, -- полный номер
+               phoneEmployee.КодСотрудника AS PhoneEmployeeId, -- сотрудник телефона ID
+               ISNULL(phoneEmployee.Сотрудник,'') AS PhoneEmployee, -- сотрудник телефона
+               ISNULL(phone.Подключено,'') AS PhoneConnected, -- подключение телефона
+               network.КодЛокальнойСети AS NetworkId,   -- локальная сеть ID
+               ISNULL(equipment.СетевоеИмя+'_'+CONVERT(varchar,network.Порт),'') AS NetworkNamePort, -- сеть и порт
+               networkEmployee.КодСотрудника AS NetworkEmployeeId, -- сотрудник сети ID
+               ISNULL(networkEmployee.Сотрудник,'') AS NetworkEmployee, -- сотрудник сети
+               ISNULL(network.Подключено,'') AS NetworkConnected, -- подключённое оборудование
+               socket.Изменил AS ChangedBy,             -- изменил ID
+               ISNULL(changed.Сотрудник,'') AS ChangedByName, -- изменил ФИО
+               socket.Изменено AS ChangedAt             -- изменено UTC
+        FROM dbo.vwРозетки socket
+        LEFT JOIN dbo.vwТелефонныеНомера phone ON phone.КодРозетки=socket.КодРозетки
+        LEFT JOIN dbo.Сотрудники phoneEmployee ON phoneEmployee.КодСотрудника=phone.КодСотрудника
+        LEFT JOIN dbo.vwЛокальнаяСеть network ON network.КодРозетки=socket.КодРозетки
+        LEFT JOIN dbo.vwОборудование equipment ON equipment.КодОборудования=network.КодОборудования
+        LEFT JOIN dbo.Сотрудники networkEmployee ON networkEmployee.КодСотрудника=network.КодСотрудника
+        LEFT JOIN dbo.Сотрудники changed ON changed.КодСотрудника=socket.Изменил
+        WHERE socket.КодРасположения=@LocationId;
+        """;
+
+    /// <summary>Локальная сеть оборудования расположения.</summary>
+    internal const string SELECT_LocationNetwork = """
+        SELECT net.КодЛокальнойСети AS Id,             -- код локальной сети
+               net.КодОборудования AS EquipmentId,     -- код оборудования
+               CONVERT(varchar(100),net.Stack) AS Stack, -- stack
+               CONVERT(varchar(100),net.Порт) AS Port,  -- порт
+               net.КодРозетки AS SocketId,             -- код розетки
+               ISNULL(net.Розетка,'') AS SocketName,   -- розетка
+               ISNULL(net.Подключено,'') AS Connected, -- подключено
+               ISNULL(net.Примечания,'') AS Notes,     -- примечания
+               net.КодСотрудника AS EmployeeId,        -- сотрудник ID
+               ISNULL(employee.Сотрудник,'') AS Employee, -- сотрудник
+               net.Изменил AS ChangedBy,               -- изменил ID
+               ISNULL(changed.Сотрудник,'') AS ChangedByName, -- изменил ФИО
+               net.Изменено AS ChangedAt               -- изменено UTC
+        FROM dbo.vwЛокальнаяСетьСписок net
+        LEFT JOIN dbo.Сотрудники employee ON employee.КодСотрудника=net.КодСотрудника
+        LEFT JOIN dbo.Сотрудники changed ON changed.КодСотрудника=net.Изменил
+        WHERE net.КодОборудования IN (
+            SELECT equipment.КодОборудования FROM dbo.vwОборудование equipment
+            JOIN dbo.ОборудованиеРасположение location ON location.КодОборудования=equipment.КодОборудования
+            WHERE location.КодРасположения=@LocationId AND equipment.Списано IS NULL
+              AND NOT EXISTS(SELECT 1 FROM dbo.ОборудованиеРасположение later
+                             WHERE later.КодОборудования=equipment.КодОборудования AND later.От>location.От));
+        """;
+
+    /// <summary>Сотрудники и принтеры по умолчанию в расположении.</summary>
+    internal const string SELECT_LocationEmployees = """
+        SELECT workplace.КодСотрудника AS Id,          -- код сотрудника
+               employee.Сотрудник AS Employee,         -- сотрудник
+               CASE employee.Состояние WHEN 0 THEN 'работает' WHEN 1 THEN 'длительно отсутствует'
+                    WHEN 2 THEN 'гость персональный' WHEN 3 THEN 'уволен' WHEN 4 THEN 'гость по гостевой карточке'
+                    WHEN 5 THEN 'арендатор' ELSE 'посторонний (бывш.арендатор или гость)' END AS State, -- состояние
+               ISNULL(employee.DefaultPrinter,'') AS DefaultPrinter, -- принтер по умолчанию
+               printerLocation.КодРасположения AS PrinterLocationId, -- расположение принтера ID
+               ISNULL(location.РасположениеPath1,'') AS PrinterLocationPath -- расположение принтера
+        FROM dbo.РабочиеМеста workplace
+        JOIN dbo.Сотрудники employee ON employee.КодСотрудника=workplace.КодСотрудника
+        LEFT JOIN dbo.vwОборудование printer ON printer.СетевоеИмя LIKE '%'+employee.DefaultPrinter AND employee.DefaultPrinter<>''
+        LEFT JOIN dbo.ОборудованиеРасположение printerLocation ON printerLocation.КодОборудования=printer.КодОборудования
+          AND NOT EXISTS(SELECT 1 FROM dbo.ОборудованиеРасположение later
+                         WHERE later.КодОборудования=printer.КодОборудования AND later.От>printerLocation.От)
+        LEFT JOIN dbo.vwРасположения location ON location.КодРасположения=printerLocation.КодРасположения
+        WHERE workplace.КодРасположения=@LocationId;
+        """;
+
+    /// <summary>Оборудование в расположении.</summary>
+    internal const string SELECT_LocationEquipment = """
+        SELECT equipment.КодОборудования AS Id,        -- код оборудования
+               type.ТипОборудования+' '+model.МодельОборудования
+                 +ISNULL(' PN:'+NULLIF(model.PN,''),'')
+                 +ISNULL(' SN:'+NULLIF(equipment.SN,''),'')
+                 +ISNULL(' '+NULLIF(sim.НомерТелефона,''),'')
+                 +ISNULL(' ('+NULLIF(equipment.Примечания,'')+')','') AS Equipment, -- оборудование
+               ISNULL(equipment.СетевоеИмя,'') AS NetworkName, -- сетевое имя
+               ISNULL(location.Примечания,'') AS LocationNotes, -- примечание в расположении
+               employee.КодСотрудника AS EmployeeId,   -- сотрудник ID
+               ISNULL(employee.Сотрудник,'') AS Employee, -- сотрудник
+               CONVERT(bit,CASE WHEN model.КодТипаОборудования<100 THEN 1 ELSE 0 END) AS IsIt -- ИТ оборудование
+        FROM dbo.vwОборудование equipment
+        JOIN dbo.ОборудованиеРасположение location ON location.КодОборудования=equipment.КодОборудования
+        JOIN dbo.МоделиОборудования model ON model.КодМоделиОборудования=equipment.КодМоделиОборудования
+        JOIN dbo.ТипыОборудования type ON type.КодТипаОборудования=model.КодТипаОборудования
+        LEFT JOIN dbo.ОборудованиеСотрудников responsible ON responsible.КодОборудования=equipment.КодОборудования AND responsible.До IS NULL
+        LEFT JOIN dbo.Сотрудники employee ON employee.КодСотрудника=responsible.КодСотрудника
+        LEFT JOIN dbo.vwSIMКарты sim ON sim.КодОборудования=equipment.КодОборудования
+        WHERE equipment.Списано IS NULL AND location.КодРасположения=@LocationId
+          AND NOT EXISTS(SELECT 1 FROM dbo.ОборудованиеРасположение later
+                         WHERE later.КодОборудования=equipment.КодОборудования AND later.От>location.От);
+        """;
+
+    /// <summary>Лица расположения с проверкой права SELECT.</summary>
+    internal const string SELECT_LocationPersons = """
+        SELECT person.КодЛица AS Id,                   -- код лица
+               customer.Кличка AS Company              -- компания
+        FROM dbo.РасположенияЛиц person
+        JOIN dbo.ЛицаЗаказчики customer ON customer.КодЛица=person.КодЛица
+        WHERE person.КодРасположения=@LocationId
+          AND HAS_PERMS_BY_NAME('РасположенияЛиц','OBJECT','select')=1;
+        """;
+
+    /// <summary>Число строк связанного списка.</summary>
+    internal static string SELECT_LocationGridCount(string sourceSql) => $"SELECT COUNT(*) FROM ({sourceSql}) _src;";
+
+    #endregion
 }
