@@ -4693,5 +4693,53 @@ ELSE
     /// <summary>Число строк связанного списка.</summary>
     internal static string SELECT_LocationGridCount(string sourceSql) => $"SELECT COUNT(*) FROM ({sourceSql}) _src;";
 
+    /// <summary>Доступность изменения расположений для UI; окончательную проверку выполняют триггеры.</summary>
+    internal const string SELECT_LocationWriteAccess = """
+        SELECT CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME('Инвентаризация.dbo.vwРасположения','OBJECT','UPDATE'),0)) AS CanUpdate;
+        """;
+
+    /// <summary>Проверка существования родительского расположения.</summary>
+    internal const string SELECT_LocationParentExists = """
+        SELECT COUNT(*) FROM dbo.Расположения WITH (UPDLOCK,HOLDLOCK) WHERE КодРасположения=@ParentId;
+        """;
+
+    /// <summary>Проверка уникальности наименования среди соседних расположений.</summary>
+    internal const string SELECT_LocationSiblingDuplicate = """
+        SELECT COUNT(*) FROM dbo.Расположения WITH (HOLDLOCK)
+        WHERE (Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL))
+          AND Расположение=@Name AND КодРасположения<>@ExcludeId;
+        """;
+
+    /// <summary>Создание расположения и возврат его постоянного ключа.</summary>
+    internal const string INSERT_Location = """
+        INSERT dbo.vwРасположения (Расположение,РабочееМесто,Parent)
+        VALUES (@Name,0,@ParentId);
+        SELECT CONVERT(int,SCOPE_IDENTITY());
+        """;
+
+    /// <summary>Переименование с проверкой исходного snapshot.</summary>
+    internal const string UPDATE_LocationName = """
+        UPDATE dbo.vwРасположения SET Расположение=@Name
+        WHERE КодРасположения=@Id AND Расположение=@OriginalName
+          AND (Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL));
+        """;
+
+    /// <summary>Закрытие или открытие расположения.</summary>
+    internal const string UPDATE_LocationClosed = "UPDATE dbo.vwРасположения SET Закрыто=@Closed WHERE КодРасположения=@Id;";
+
+    /// <summary>Изменение типа рабочего места.</summary>
+    internal const string UPDATE_LocationWorkPlace = "UPDATE dbo.vwРасположения SET РабочееМесто=@WorkPlace WHERE КодРасположения=@Id;";
+
+    /// <summary>Изменение признака офиса или серверной.</summary>
+    internal const string UPDATE_LocationOffice = "UPDATE dbo.vwРасположения SET Офис=@Office WHERE КодРасположения=@Id;";
+
+    /// <summary>Проверка допустимой территории для расположения.</summary>
+    internal const string SELECT_LocationTerritoryAllowed = """
+        SELECT COUNT(*) FROM dbo.Территории WHERE КодТерритории=@TerritoryId AND КодТТерритории IN (1,2,3,4,5);
+        """;
+
+    /// <summary>Изменение территории расположения.</summary>
+    internal const string UPDATE_LocationTerritory = "UPDATE dbo.vwРасположения SET КодТерритории=@TerritoryId WHERE КодРасположения=@Id;";
+
     #endregion
 }

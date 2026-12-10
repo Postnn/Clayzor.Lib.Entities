@@ -79,11 +79,16 @@ public static partial class TerritorialEntityData
 
     /// <summary>Ищет территории разрешённых типов по коду страны или словам в двух названиях.</summary>
     public static Task<IEnumerable<TerritorialEntityLookup>> SearchPhoneTerritoriesAsync(
-        DbManager db, string search, int limit, CancellationToken ct = default)
+        DbManager db, string search, int limit, CancellationToken ct = default) =>
+        SearchTerritoriesAsync(db, search, limit, PhoneTerritoryTypes, ct);
+
+    /// <summary>Ищет территории заданных типов по коду страны или словам в двух названиях.</summary>
+    public static Task<IEnumerable<TerritorialEntityLookup>> SearchTerritoriesAsync(
+        DbManager db, string search, int limit, IReadOnlyCollection<int> types, CancellationToken ct = default)
     {
         if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(limit));
         search = search.Trim();
-        var parameters = new DynamicParameters(new { Limit = limit, Types = PhoneTerritoryTypes });
+        var parameters = new DynamicParameters(new { Limit = limit, Types = types });
         var sql = new System.Text.StringBuilder(TerritorialEntitySql.LookupSearch);
         if (search.Length > 0 && search.All(char.IsAsciiDigit))
         {

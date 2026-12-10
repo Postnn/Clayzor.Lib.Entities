@@ -1,0 +1,166 @@
+using System.Data.Common;
+using Clayzor.Lib.DALC;
+using Dapper;
+
+namespace Clayzor.Lib.Entities.Locations;
+
+/// <summary>Доступность изменения расположений для UI; окончательную проверку выполняют SQL-триггеры.</summary>
+public sealed class LocationAccess
+{
+    /// <summary>Разрешено изменение через представление.</summary>
+    public bool CanUpdate { get; set; }
+}
+
+/// <summary>Ошибка пользовательского правила Locations без подмены SQL-ошибки.</summary>
+public sealed class LocationRuleException(string message) : InvalidOperationException(message);
+
+/// <summary>Правила наименования расположения.</summary>
+public static class LocationNameRules
+{
+    /// <summary>Нормализует название и применяет ограничения legacy.</summary>
+    public static string Normalize(string? name)
+    {
+        var normalized = name?.Trim() ?? string.Empty;
+        if (normalized.Length == 0)
+            throw new LocationRuleException("Укажите наименование расположения.");
+        if (normalized.Length > 50)
+            throw new LocationRuleException("Наименование расположения не должно превышать 50 символов.");
+        return normalized;
+    }
+}
+
+/// <summary>Запись расположений через существующие представления и SQL-триггеры.</summary>
+public static class LocationWriteData
+{
+    /// <summary>Читает доступность изменения для UI.</summary>
+    public static async Task<LocationAccess> ReadAccessAsync(DbManager db, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<LocationAccess>(SQLQueries.SELECT_LocationWriteAccess, null, ct)).Single();
+
+    /// <summary>Создаёт расположение с уникальным названием среди соседних узлов.</summary>
+    public static Task<int> CreateAsync(DbManager db, int? parentId, string? name, CancellationToken ct)
+    {
+        var normalized = LocationNameRules.Normalize(name);
+        var parent = parentId is > 0 ? parentId : null;
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            if (parent is not null && await Scalar<int>(connection, transaction,
+                    SQLQueries.SELECT_LocationParentExists, new { ParentId = parent }, token) != 1)
+                throw new LocationRuleException("Родительское расположение не найдено. Обновите дерево.");
+            await RequireUniqueAsync(connection, transaction, parent, -1, normalized, token);
+            return await Scalar<int>(connection, transaction,
+                SQLQueries.INSERT_Location, new { Name = normalized, ParentId = parent }, token);
+        }, ct);
+    }
+
+    /// <summary>Переименовывает расположение с проверкой исходного snapshot.</summary>
+    public static Task RenameAsync(DbManager db, LocationDetails original, string? name, CancellationToken ct)
+    {
+        if (original.Id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя переименовать.");
+        var normalized = LocationNameRules.Normalize(name);
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            await RequireUniqueAsync(connection, transaction, original.ParentId, original.Id, normalized, token);
+            var affected = await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationName,
+                new { original.Id, Name = normalized, OriginalName = original.Name, original.ParentId },
+                transaction, cancellationToken: token));
+            if (affected != 1)
+                throw new LocationRuleException("Расположение было изменено другим пользователем. Обновите форму.");
+            return original.Id;
+        }, ct);
+    }
+
+    /// <summary>Закрывает или открывает расположение.</summary>
+    public static Task SetClosedAsync(DbManager db, int id, bool closed, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя закрыть.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationClosed, new { Id = id, Closed = closed }, transaction, cancellationToken: token));
+            return id;
+        }, ct);
+    }
+
+    /// <summary>Изменяет тип рабочего места.</summary>
+    public static Task SetWorkPlaceAsync(DbManager db, int id, ТипыРабочихМест workPlace, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя изменить.");
+        if (!Enum.IsDefined(workPlace))
+            throw new LocationRuleException("Неизвестный тип рабочего места.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationWorkPlace, new { Id = id, WorkPlace = (int)workPlace },
+                transaction, cancellationToken: token));
+            return id;
+        }, ct);
+    }
+
+    /// <summary>Изменяет признак офиса или отдельной серверной.</summary>
+    public static Task SetOfficeAsync(DbManager db, int id, ТипыОфисов office, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя изменить.");
+        if (!Enum.IsDefined(office))
+            throw new LocationRuleException("Неизвестный признак офиса.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationOffice, new { Id = id, Office = (int)office },
+                transaction, cancellationToken: token));
+            return id;
+        }, ct);
+    }
+
+    /// <summary>Изменяет территорию расположения после проверки допустимого типа.</summary>
+    public static Task SetTerritoryAsync(DbManager db, int id, int? territoryId, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя изменить.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            if (territoryId is not null && await Scalar<int>(connection, transaction,
+                    SQLQueries.SELECT_LocationTerritoryAllowed, new { TerritoryId = territoryId }, token) != 1)
+                throw new LocationRuleException("Выберите существующую территорию допустимого типа.");
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationTerritory, new { Id = id, TerritoryId = territoryId },
+                transaction, cancellationToken: token));
+            return id;
+        }, ct);
+    }
+
+    private static async Task RequireUniqueAsync(
+        DbConnection connection, DbTransaction transaction, int? parentId, int excludeId, string name, CancellationToken ct)
+    {
+        if (await Scalar<int>(connection, transaction, SQLQueries.SELECT_LocationSiblingDuplicate,
+                new { ParentId = parentId, ExcludeId = excludeId, Name = name }, ct) != 0)
+            throw new LocationRuleException("Такое расположение уже существует. Введите другое наименование.");
+    }
+
+    private static Task<T> Scalar<T>(DbConnection connection, DbTransaction transaction,
+        string sql, object parameters, CancellationToken ct) =>
+        connection.ExecuteScalarWithSqlContextAsync<T>(new CommandDefinition(
+            sql, parameters, transaction, cancellationToken: ct))!;
+
+    private static Task<T> WriteAsync<T>(DbManager db,
+        Func<DbConnection, DbTransaction, CancellationToken, Task<T>> action, CancellationToken ct) =>
+        db.RunDbAsync(async connection =>
+        {
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                var result = await action(connection, transaction, ct);
+                transaction.Commit();
+                return result;
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
+        });
+}
