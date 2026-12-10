@@ -33,4 +33,10 @@ public sealed class InventoryMenuLoadResult
 
     /// <summary>Текущий запрос для контекстного отчёта, если он существует.</summary>
     public InventoryMenuQuery? CurrentQuery { get; init; }
+
+    /// <summary>Общий список получен, но дополнительное чтение текущего запроса завершилось ошибкой.</summary>
+    public bool ContextQueryLoadFailed => ContextQueryLoadError is not null;
+
+    /// <summary>Ошибка необязательного чтения, которую меню показывает у своего повтора.</summary>
+    public Exception? ContextQueryLoadError { get; init; }
 }

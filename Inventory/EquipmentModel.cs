@@ -117,20 +117,28 @@ public sealed class EquipmentModel : ILookupEntity
     }
 
     /// <summary>Возвращает первую ошибку обязательных полей модели.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки полей модели.</summary>
+    public IReadOnlyList<string> ValidateAll()
     {
         // Код 2 сохранён из действующего правила PN. Название строки справочника не подтверждено.
         const int existingPartNumberTypeId = 2;
-        if (Id < 0 || EquipmentTypeId <= 0 || string.IsNullOrWhiteSpace(Name))
-            return "Выберите тип и укажите наименование модели.";
+        var errors = new List<string>();
+        if (Id < 0)
+            errors.Add("Не указан корректный идентификатор модели.");
+        if (EquipmentTypeId <= 0)
+            errors.Add("Не заполнено поле Тип");
+        if (string.IsNullOrWhiteSpace(Name))
+            errors.Add("Не заполнено поле Модель");
         if ((EquipmentTypeId == (int)ТипыОборудования.Компьютер || EquipmentTypeId == existingPartNumberTypeId) &&
             (PartNumber?.Trim().Length ?? 0) < 3)
-            return "Для типов 1 и 2 PN должен содержать не менее 3 символов.";
+            errors.Add("Для типов 1 и 2 PN должен содержать не менее 3 символов.");
         if (NetworkInterfaces < 0)
-            return "Количество сетевых интерфейсов не может быть отрицательным.";
+            errors.Add("Количество сетевых интерфейсов не может быть отрицательным.");
         if (NetworkInterfaces > 0 && (NetworkName?.Trim().Length ?? 0) < 3)
-            return "При Net больше 0 название Net должно содержать не менее 3 символов.";
-        return null;
+            errors.Add("При Net больше 0 название Net должно содержать не менее 3 символов.");
+        return errors;
     }
 
     /// <summary>Фиксирует исходную версию, тип и шаблон независимо от дальнейших изменений полей.</summary>
@@ -174,7 +182,7 @@ public sealed class EquipmentModel : ILookupEntity
                 int resultId;
                 if (submitted.Id == 0)
                 {
-                    var inserted = await connection.ExecuteScalarAsync<int?>(
+                    var inserted = await connection.ExecuteScalarWithSqlContextAsync<int?>(
                         Command(SQLQueries.INSERT_МоделиОборудования, submitted.SaveParameters(), transaction, cancellationToken));
                     if (inserted is not > 0)
                         throw new ModelWriteRejectedException("База данных не вернула идентификатор созданной модели.");
@@ -187,7 +195,7 @@ public sealed class EquipmentModel : ILookupEntity
                     if (clearTemplate)
                         AddExpectedTemplate(parameters, baseline!);
                     var sql = clearTemplate ? SQLQueries.UPDATE_МоделиОборудования_ОчиститьШаблон : SQLQueries.UPDATE_МоделиОборудования;
-                    var affected = await connection.ExecuteScalarAsync<int?>(Command(sql, parameters, transaction, cancellationToken));
+                    var affected = await connection.ExecuteScalarWithSqlContextAsync<int?>(Command(sql, parameters, transaction, cancellationToken));
                     if (affected != 1)
                         throw new ModelWriteRejectedException(affected == 0 ? ModelVersionConflict :
                             "База данных не подтвердила обновление одной модели.");
@@ -206,7 +214,7 @@ public sealed class EquipmentModel : ILookupEntity
 
         async Task<bool> CheckProposalAsync(DbConnection connection, DbTransaction? transaction, CancellationToken token)
         {
-            var type = await connection.QuerySingleOrDefaultAsync<EquipmentType>(
+            var type = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentType>(
                 Command(SQLQueries.SELECT_ТипОборудованияПоИдентификатору, new { Id = submitted.EquipmentTypeId }, transaction, token))
                 ?? throw new InvalidOperationException("Выбранный тип оборудования не найден.");
             if (submitted.NetworkInterfaces > type.MacAddressCount)
@@ -216,7 +224,7 @@ public sealed class EquipmentModel : ILookupEntity
             {
                 if (baseline?.Id != submitted.Id)
                     throw new InvalidOperationException("Исходная версия модели недоступна. Перечитайте модель перед сохранением.");
-                var stored = await connection.QuerySingleOrDefaultAsync<EquipmentModel>(
+                var stored = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentModel>(
                     Command(SQLQueries.SELECT_МодельОборудованияДляРедактирования, new { Id = submitted.Id }, transaction, token))
                     ?? throw new InvalidOperationException("Модель оборудования больше недоступна.");
                 if (stored.EquipmentTypeId != baseline.EquipmentTypeId || stored.ChangedAt != baseline.ChangedAt ||
@@ -224,14 +232,14 @@ public sealed class EquipmentModel : ILookupEntity
                     throw new InvalidOperationException(ModelVersionConflict);
                 if (stored.EquipmentTypeId != submitted.EquipmentTypeId && confirmedTypeId != submitted.EquipmentTypeId)
                 {
-                    var usage = await connection.QuerySingleAsync<EquipmentModelUsage>(
+                    var usage = await connection.QuerySingleWithSqlContextAsync<EquipmentModelUsage>(
                         Command(SQLQueries.SELECT_ID_КоличествоОборудованияМоделиДругогоТипа,
                             new { Id = submitted.Id, submitted.EquipmentTypeId }, transaction, token));
                     if (usage.Total > 0)
                         throw new InvalidOperationException("Подтвердите изменение типа модели со связанным оборудованием.");
                 }
             }
-            if (await connection.QuerySingleAsync<int>(Command(SQLQueries.SELECT_МодельОборудования_EXISTS,
+            if (await connection.QuerySingleWithSqlContextAsync<int>(Command(SQLQueries.SELECT_МодельОборудования_EXISTS,
                     new { submitted.Id, submitted.Name, submitted.PartNumber }, transaction, token)) == 1)
                 throw new InvalidOperationException("Модель с таким наименованием и PN уже существует.");
             return true;
@@ -298,7 +306,7 @@ public sealed class EquipmentModel : ILookupEntity
         CancellationToken cancellationToken, Action? onKnownNoEffect = null)
     {
         // Не передаём текст шаблона или его исходное значение в журнал параметров DbManager.
-        var affected = await db.RunDbAsync(connection => connection.ExecuteScalarAsync<int?>(
+        var affected = await db.RunDbAsync(connection => connection.ExecuteScalarWithSqlContextAsync<int?>(
             new CommandDefinition(sql, parameters, commandType: CommandType.Text, cancellationToken: cancellationToken)));
         if (affected == 0)
         {

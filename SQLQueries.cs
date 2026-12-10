@@ -680,7 +680,8 @@ WHERE m.КодМоделиОборудования = @Id";
 SELECT TOP (@LimitPlusOne)
        КодСотрудника,  -- идентификатор сотрудника
        Сотрудник,      -- отображаемое имя
-       Employee        -- имя на английском языке
+       Employee,       -- имя на английском языке
+       Состояние       -- статус сотрудника
 FROM Сотрудники
 WHERE @Search = ''
    OR Сотрудник LIKE '%' + @Search + '%'
@@ -694,6 +695,7 @@ ORDER BY Сотрудник";
 SELECT S.КодСотрудника,  -- идентификатор сотрудника
        S.Сотрудник,      -- отображаемое имя
        S.Employee,       -- имя на английском языке
+       S.Состояние,      -- статус сотрудника
        S.КодЛицаЗаказчика, -- организация сотрудника
        ISNULL(O.Кличка, '') AS Организация -- название организации сотрудника
 FROM Сотрудники S
@@ -1002,12 +1004,24 @@ VALUES ({0}, @КодОборудования, {1}, {2}, {3})";
 
     /// <summary>Полная проекция FinderTel с ограничением видимости по рабочему представлению номеров.</summary>
     public const string SELECT_FinderTel = """
-        SELECT F.КодТелефонногоНомера AS Id,F.ТелефонныйНомер AS ShortNumber,F.ПолныйНомер AS FullNumber,
-               F.КодТипаТелефонныхНомеров AS PhoneTypeId,F.Абонент AS Subscriber,F.КодОборудованияПодключения AS ConnectionEquipmentId
+        SELECT F.КодТелефонногоНомера AS Id,          -- ключ выбора номера
+               F.ТелефонныйНомер AS ShortNumber,     -- короткий номер
+               F.ПолныйНомер AS FullNumber,          -- полный номер
+               F.КодТипаТелефонныхНомеров AS PhoneTypeId, -- тип номера
+               F.Абонент AS Subscriber,             -- подпись абонента из функции допуска
+               T0.КодСотрудника AS SubscriberEmployeeId, -- адресат карточки сотрудника
+               F.КодОборудованияПодключения AS ConnectionEquipmentId, -- подпись оборудования подключения
+               L.КодРасположения AS ConnectionLocationId -- адресат карточки расположения
         FROM
         """ + " " + PhoneNumberCandidateSource + """
          F
         JOIN dbo.vwТелефонныеНомераИзменение T0 ON T0.КодТелефонногоНомера=F.КодТелефонногоНомера
+        OUTER APPLY (
+            SELECT TOP (1) R.КодРасположения -- последнее расположение оборудования подключения
+            FROM dbo.ОборудованиеРасположение R
+            WHERE R.КодОборудования=F.КодОборудованияПодключения
+            ORDER BY R.От DESC
+        ) L
         WHERE 1=1
         """;
 
@@ -2001,6 +2015,9 @@ ORDER BY T0.Компания DESC, T0.Лицо";
 )
 SELECT CASE
     WHEN D.КодДокумента IS NULL THEN -1 -- договор не найден
+    WHEN D.КодЛицаЗаказчика IS NULL THEN -2 -- договор без заказчика
+    WHEN Subject.ТипЛица IS NULL THEN -3 -- лицо ПДн недоступно
+    WHEN Subject.ТипЛица = 1 AND @PersonId <> D.КодЛицаЗаказчика THEN -4 -- юрлицо не является заказчиком
     WHEN @PersonId = D.КодЛицаЗаказчика
          AND COALESCE((SELECT P.ТипЛица FROM {0}.[Справочники].dbo.vwЛица P WHERE P.КодЛица = D.КодЛицаЗаказчика), 1) = 2 THEN 1 -- физлицо-заказчик
     WHEN @PersonId = D.КодЛицаЗаказчика AND EXISTS (
@@ -2010,6 +2027,7 @@ SELECT CASE
           AND EXISTS (SELECT 1 FROM АктивныеТарифы U WHERE U.НомерТелефона = S.НомерТелефона)
           AND EXISTS (SELECT 1 FROM vwОборудование E
                       WHERE E.КодОборудования = S.КодОборудования AND E.Списано IS NULL)) THEN 1 -- заказчик с техническим тарифом
+    WHEN Subject.ТипЛица = 1 THEN -5 -- у юрлица-заказчика нет технического тарифа
     WHEN EXISTS (
         SELECT 1 FROM vwДолжности P
         INNER JOIN Сотрудники E ON P.КодСотрудника = E.КодСотрудника
@@ -2017,7 +2035,12 @@ SELECT CASE
     ELSE 0 -- соответствие не подтверждено
 END AS Eligibility
 FROM (SELECT @ContractId AS КодДокумента) Requested
-LEFT JOIN ДоговорыСвязи D ON D.КодДокумента = Requested.КодДокумента";
+LEFT JOIN ДоговорыСвязи D ON D.КодДокумента = Requested.КодДокумента
+OUTER APPLY (
+    SELECT P.ТипЛица
+    FROM {0}.[Справочники].dbo.vwЛица P
+    WHERE P.КодЛица = @PersonId
+) Subject";
 
     /// <summary>Лицо ПДн по идентификатору. Параметр: Id.</summary>
     public const string SELECT_ЛицоПерсональныхДанныхПоИдентификатору = @"

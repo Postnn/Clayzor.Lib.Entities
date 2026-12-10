@@ -84,20 +84,36 @@ public sealed class EquipmentAccounting
     }
 
     /// <summary>Проверяет владельца, номер и даты.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    /// <summary>Собирает применимые ошибки бухгалтерского учёта.</summary>
+    public IReadOnlyList<string> ValidateAll(bool hasAccountingType = true)
     {
-        if (OwnerId is null)
-            return "Выберите владельца бухгалтерского учёта.";
+        var errors = new List<string>();
+        if (OwnerId is null or <= 0)
+            errors.Add("Необходимо указать владельца оборудования!");
+        if (!hasAccountingType)
+            errors.Add("Необходимо указать, как приняли оборудование к бух.учету: как материал или как основное средство!");
+        else if (!IsMaterial)
+        {
+            if (string.IsNullOrWhiteSpace(InventoryNumber))
+                errors.Add("Необходимо указать инвентарный номер!");
+            else if (!InventoryNumber.Any(char.IsDigit))
+                errors.Add("Инвентарный номер должен содержать хотя бы одну цифру.");
+        }
         if (DateFrom is null)
-            return "Укажите дату поступления.";
-        if (!IsMaterial && string.IsNullOrWhiteSpace(InventoryNumber))
-            return "Укажите инвентарный номер основного средства.";
-        if (!IsMaterial && !InventoryNumber.Any(char.IsDigit))
-            return "Инвентарный номер должен содержать хотя бы одну цифру.";
-        if (DateTo is not null && DateFrom.Value.Date > DateTo.Value.Date)
-            return "Дата поступления не может быть позже списания.";
-        return null;
+            errors.Add("Необходимо указать дату поступления!");
+        if (DateFrom?.Date > DateTo?.Date)
+            errors.Add("Дата поступления не может быть позже списания.");
+        return errors;
     }
+
+    internal const string WriteOffUnavailableMessage =
+        "Невозможно списать оборудование с бух.учета документом, который Вам не доступен";
+
+    private const string SelectWriteOffDocument = """
+        SELECT TOP (1) 1 FROM {1}.[Документы].dbo.vwДокументы WHERE КодДокумента = @Id
+        """;
 
     /// <summary>Добавляет запись или атомарно обновляет существующую с проверкой версии, владельцев и документов.</summary>
     public async Task SaveAsync(DbManager db)
@@ -105,6 +121,10 @@ public sealed class EquipmentAccounting
         ApplyMaterialRules();
         if (Id == 0)
         {
+            if (WriteOffDocumentId is { } documentId &&
+                await db.ExecuteScalarAsync<int?>(db.FormatDistributedQuery(SelectWriteOffDocument),
+                    new { Id = documentId }, CommandType.Text) != 1)
+                throw new EquipmentAccountingWriteRejectedException(WriteOffUnavailableMessage);
             await db.ExecuteAsync(SQLQueries.INSERT_ОборудованиеБухУчета, WriteParameters(), commandType: CommandType.Text);
             return;
         }
@@ -141,8 +161,12 @@ public sealed class EquipmentAccounting
         DbTransaction transaction, CancellationToken ct)
     {
         ApplyMaterialRules();
+        if (Id == 0 && WriteOffDocumentId is { } documentId &&
+            await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(db.FormatDistributedQuery(SelectWriteOffDocument),
+                new { Id = documentId }, transaction, commandType: CommandType.Text, cancellationToken: ct)) != 1)
+            throw new EquipmentAccountingWriteRejectedException(WriteOffUnavailableMessage);
         var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеБухУчетаEnlisted : db.FormatDistributedQuery(SQLQueries.UPDATE_ID_ОборудованиеБухУчетаEnlisted);
-        var proof = await connection.QuerySingleOrDefaultAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
             sql, WriteParameters(), transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch
         {
@@ -164,7 +188,7 @@ public sealed class EquipmentAccounting
     internal static async Task<EquipmentAccountingWriteProof> DeleteLatestEnlistedAsync(DbConnection connection,
         DbTransaction transaction, int equipmentId, int accountingId, CancellationToken ct)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentAccountingWriteProof>(new CommandDefinition(
             SQLQueries.DELETE_КодОборудования_ОборудованиеБухУчетаEnlisted, DeleteParameters(equipmentId, accountingId),
             transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch

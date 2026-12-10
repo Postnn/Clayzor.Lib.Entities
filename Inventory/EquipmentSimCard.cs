@@ -120,25 +120,31 @@ public sealed class EquipmentSimCard
     public EquipmentSimSecrets Secrets { get; set; } = new();
 
     /// <summary>Проверяет обязательные поля и форматы номера и кодов.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    /// <summary>Собирает ошибки SIM для одновременного показа на форме.</summary>
+    public IReadOnlyList<string> ValidateAll()
     {
-        if (string.IsNullOrWhiteSpace(PhoneNumber) || !Regex.IsMatch(PhoneNumber, "^[0-9]+$"))
-            return "Номер телефона должен содержать только цифры.";
-        if (PhoneNumber.Length > 50)
-            return "Номер телефона не может быть длиннее 50 цифр.";
-        if (ContractId is null)
-            return "Выберите договор связи.";
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(PhoneNumber) || PhoneNumber == "0")
+            errors.Add("Необходимо указать номер телефона!");
+        else if (!Regex.IsMatch(PhoneNumber, "^[0-9]+$"))
+            errors.Add("Номер телефона должен содержать только цифры.");
+        else if (PhoneNumber.Length > 50)
+            errors.Add("Номер телефона не может быть длиннее 50 цифр.");
+        if (ContractId is null or <= 0)
+            errors.Add("Выберите договор связи.");
         if (ActivatedAtUtc == default)
-            return "Укажите дату и время активации.";
+            errors.Add("Укажите дату и время активации.");
         if (!ValidCode(Secrets.Pin, 4, 4))
-            return "PIN должен содержать ровно 4 цифры.";
+            errors.Add("PIN должен содержать ровно 4 цифры.");
         if (!ValidCode(Secrets.Pin2, 4, 8))
-            return "PIN2 должен содержать от 4 до 8 цифр.";
+            errors.Add("PIN2 должен содержать от 4 до 8 цифр.");
         if (!ValidCode(Secrets.Puk, 8, 8))
-            return "PUK должен содержать ровно 8 цифр.";
+            errors.Add("PUK должен содержать ровно 8 цифр.");
         if (!ValidCode(Secrets.Puk2, 8, 8))
-            return "PUK2 должен содержать ровно 8 цифр.";
-        return null;
+            errors.Add("PUK2 должен содержать ровно 8 цифр.");
+        return errors;
     }
 
     /// <summary>Непрозрачная версия полного исходного снимка после отдельного защищённого чтения.</summary>
@@ -152,8 +158,16 @@ public sealed class EquipmentSimCard
     /// <summary>Читает один защищённый снимок SIM после серверной проверки права вызывающим сервисом.</summary>
     public static async Task<EquipmentSimCard?> ReadEditorSnapshotAsync(DbManager db, int equipmentId)
     {
-        var row = await RunProtectedAsync(db, connection => connection.QuerySingleOrDefaultAsync<EditorRow>(
-            SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId }), write: false);
+        EditorRow? row;
+        try
+        {
+            row = await db.RunDbAsync(connection => connection.QuerySingleOrDefaultWithSqlContextAsync<EditorRow>(
+                new CommandDefinition(SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId })));
+        }
+        catch (DbException)
+        {
+            throw new EquipmentSimStorageException(false);
+        }
         var snapshot = MaterializeSnapshot(row);
         if (snapshot is not null)
             snapshot.EditorVersion = snapshot.CaptureVersion();
@@ -223,7 +237,7 @@ public sealed class EquipmentSimCard
 
         if (duplicateEquipmentId is int retiredId)
         {
-            var retired = await connection.QuerySingleOrDefaultAsync<Equipment>(new CommandDefinition(
+            var retired = await connection.QuerySingleOrDefaultWithSqlContextAsync<Equipment>(new CommandDefinition(
                 SQLQueries.SELECT_ID_Оборудование, new { Id = retiredId }, transaction, cancellationToken: ct));
             if (retired?.Id != retiredId || retired.WriteOffAtUtc != activated)
                 throw SimWriteConflict();
@@ -261,14 +275,14 @@ public sealed class EquipmentSimCard
     }
 
     private static async Task<EquipmentSimCard?> ReadEnlistedSnapshotAsync(DbConnection connection, DbTransaction? transaction,
-        int equipmentId, CancellationToken ct) => MaterializeSnapshot(await connection.QuerySingleOrDefaultAsync<EditorRow>(
+        int equipmentId, CancellationToken ct) => MaterializeSnapshot(await connection.QuerySingleOrDefaultWithSqlContextAsync<EditorRow>(
         new CommandDefinition(SQLQueries.SELECT_SIMКарта_СнимокРедактора, new { EquipmentId = equipmentId }, transaction,
             commandType: CommandType.Text, cancellationToken: ct)));
 
     private static async Task RunEnlistedWriteAsync(DbConnection connection, DbTransaction transaction,
         EquipmentPhoneSaveCommand command, CancellationToken ct)
     {
-        var status = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(command.Sql, command.Parameters, transaction,
+        var status = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(command.Sql, command.Parameters, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         if (status == -1)
             throw new EquipmentSimWriteRejectedException("Дубликат SIM изменился или уже списан. Сверьте актуальные данные.");

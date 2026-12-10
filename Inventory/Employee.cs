@@ -46,6 +46,10 @@ public sealed class Employee : ILookupEntity
     [Column(EmployeeColumns.Employee)]
     public string? NameEn { get; set; }
 
+    /// <summary>Состояние сотрудника из справочника, если оно было прочитано.</summary>
+    [Column(EmployeeColumns.Состояние)]
+    public int? EmploymentStatus { get; set; }
+
     /// <summary>Язык, сохранённый для текущего сотрудника.</summary>
     [Column(EmployeeColumns.Язык)]
     public string? Language { get; set; }
@@ -117,7 +121,7 @@ public sealed class Employee : ILookupEntity
         if (employee is null)
             return null;
 
-        var roles = await connection.QueryAsync<EmployeeRoleGrant>(new CommandDefinition(
+        var roles = await connection.QueryWithSqlContextAsync<EmployeeRoleGrant>(new CommandDefinition(
             SQLQueries.SELECT_ТекущиеРолиДляСотрудника, null, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         employee.SetRoleGrants(roles);
@@ -130,7 +134,7 @@ public sealed class Employee : ILookupEntity
         if (string.IsNullOrWhiteSpace(windowsPrincipal))
             return null;
 
-        return await connection.QuerySingleOrDefaultAsync<Employee>(new CommandDefinition(
+        return await connection.QuerySingleOrDefaultWithSqlContextAsync<Employee>(new CommandDefinition(
             SQLQueries.SELECT_ТекущийСотрудникПоPrincipal, new { WindowsPrincipal = windowsPrincipal }, transaction,
             commandType: CommandType.Text, cancellationToken: ct));
     }

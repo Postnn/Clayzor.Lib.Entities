@@ -34,7 +34,15 @@ public sealed record LocationFactSnapshot(LocationFactSite Site, LocationFactEqu
 }
 
 /// <summary>Проверяемый отказ перед подтверждением операции.</summary>
-public sealed class LocationFactConflict(string message) : InvalidOperationException(message);
+public class LocationFactConflict(string message) : InvalidOperationException(message);
+
+/// <summary>Оборудование не может быть инвентаризировано без владельца.</summary>
+public sealed class LocationFactMissingOwner(int equipmentId)
+    : LocationFactConflict($"Невозможно провести инвентаризацию, т.к. у оборудования #{equipmentId} нет владельца. Необходимо указать владельца оборудования.");
+
+/// <summary>Отказ учётного переноса, не позволяющий записать факт инвентаризации.</summary>
+public sealed class LocationFactRelocationFailure(Exception cause)
+    : InvalidOperationException("Не удалось перенести оборудование на новое расположение", cause);
 
 /// <summary>Чтение и атомарное подтверждение инвентаризации рабочего места.</summary>
 public static class LocationFactData
@@ -82,6 +90,7 @@ public static class LocationFactData
 
         await RequireActorAsync(db, principal, expectedEmployee, ct);
         await db.RunDbAsync(connection => ValidateWriteAsync(connection, null, expected, move, ct));
+        var relocating = false;
         try
         {
             return await db.RunDbAsync(async connection =>
@@ -100,6 +109,7 @@ public static class LocationFactData
 
                 if (move)
                 {
+                    relocating = true;
                     var from = access.NowUtc.AddSeconds(-1);
                     var parameters = new DynamicParameters();
                     parameters.Add("КодОборудования", equipmentId);
@@ -107,14 +117,15 @@ public static class LocationFactData
                     parameters.Add("КодРасположения", locationId);
                     parameters.Add("СрокВозврата", null, DbType.DateTime);
                     parameters.Add("Примечания", notes, DbType.AnsiString, size: 300);
-                    await connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_ОборудованиеРасположение,
+                    await connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.INSERT_ОборудованиеРасположение,
                         parameters, transaction, cancellationToken: ct));
                     var placed = await ReadContextAsync(connection, transaction, equipmentId, WriteLocks, ct);
                     if (placed?.BookedFromUtc != from || placed.BookedLocationId != locationId)
-                        throw new FactRejectedException(new LocationFactConflict("База не подтвердила учётное перемещение."));
+                        throw new InvalidOperationException("База не подтвердила учётное перемещение.");
+                    relocating = false;
                 }
 
-                var affected = await connection.QuerySingleAsync<int>(new CommandDefinition(SQLQueries.INSERT_LocationFact, new
+                var affected = await connection.QuerySingleWithSqlContextAsync<int>(new CommandDefinition(SQLQueries.INSERT_LocationFact, new
                 {
                     CheckedAt = access.NowUtc, EquipmentId = equipmentId, LocationId = locationId,
                     FactName = new DbString { Value = expected.Equipment.FactName, Length = 300, IsAnsi = true },
@@ -127,6 +138,10 @@ public static class LocationFactData
                 await transaction.CommitAsync(CancellationToken.None);
                 return DateTime.SpecifyKind(access.NowUtc, DateTimeKind.Utc);
             });
+        }
+        catch (Exception error) when (relocating && error is not OperationCanceledException)
+        {
+            throw new LocationFactRelocationFailure(error);
         }
         catch (FactRejectedException error) when (error.InnerException is LocationFactConflict conflict)
         {
@@ -154,7 +169,7 @@ public static class LocationFactData
             throw new LocationFactConflict("Оборудование или расположение изменилось. Обновите данные перед подтверждением.");
         if (move && !current.DifferentLocation)
             throw new LocationFactConflict("Перемещение больше не требуется.");
-        var access = await connection.QuerySingleAsync<WriteAccess>(new CommandDefinition(SQLQueries.SELECT_LocationFactWriteAccess,
+        var access = await connection.QuerySingleWithSqlContextAsync<WriteAccess>(new CommandDefinition(SQLQueries.SELECT_LocationFactWriteAccess,
             transaction: transaction, cancellationToken: ct));
         if (!access.CanConfirm || move && !access.CanMove)
             throw new UnauthorizedAccessException("Для выбранной операции нет прав в базе.");
@@ -190,14 +205,14 @@ public static class LocationFactData
         IDbTransaction? transaction, int locationId, int equipmentId, CancellationToken ct)
     {
         var locking = transaction is null ? "" : WriteLocks;
-        var site = await connection.QuerySingleOrDefaultAsync<LocationFactSite>(new CommandDefinition(SelectSite(locking),
+        var site = await connection.QuerySingleOrDefaultWithSqlContextAsync<LocationFactSite>(new CommandDefinition(SelectSite(locking),
             new { LocationId = locationId }, transaction, cancellationToken: ct));
         if (site is null) throw new LocationFactConflict("Расположение закрыто или больше недоступно.");
         var equipment = await ReadContextAsync(connection, transaction, equipmentId, locking, ct);
         if (equipment is null) throw new LocationFactConflict("Оборудование списано или недоступно.");
         if (equipment.OwnerId is null or <= 0)
-            throw new LocationFactConflict($"Невозможно провести инвентаризацию, т.к. у оборудования #{equipmentId} нет владельца. Необходимо указать владельца оборудования.");
-        var actual = await connection.QuerySingleOrDefaultAsync<EquipmentActualInventory>(new CommandDefinition(
+            throw new LocationFactMissingOwner(equipmentId);
+        var actual = await connection.QuerySingleOrDefaultWithSqlContextAsync<EquipmentActualInventory>(new CommandDefinition(
             SQLQueries.SELECT_ID_РеальноеРасположениеОборудования_ПоследнееРасположение, new { EquipmentId = equipmentId }, transaction, cancellationToken: ct));
         return new(site, equipment, actual?.CheckedAt, actual?.IsBeyondRepair > 0, actual?.Notes ?? "");
     }
@@ -206,7 +221,7 @@ public static class LocationFactData
 
     private static Task<LocationFactEquipment?> ReadContextAsync(System.Data.Common.DbConnection connection,
         IDbTransaction? transaction, int equipmentId, string hints, CancellationToken ct) =>
-        connection.QuerySingleOrDefaultAsync<LocationFactEquipment>(new CommandDefinition(string.Format(CultureInfo.InvariantCulture,
+        connection.QuerySingleOrDefaultWithSqlContextAsync<LocationFactEquipment>(new CommandDefinition(string.Format(CultureInfo.InvariantCulture,
             SQLQueries.SELECT_LocationFactContext, hints), new { EquipmentId = equipmentId }, transaction, cancellationToken: ct));
 
     private sealed record WriteAccess(DateTime NowUtc, bool CanConfirm, bool CanMove);

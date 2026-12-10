@@ -62,19 +62,26 @@ public sealed class EquipmentSoftwareInstallation
     public DateTime ChangedAt { get; set; }
 
     /// <summary>Проверяет обязательные поля и порядок дат.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateAll().FirstOrDefault();
+
+    internal const string InstallationDateRequired = "Необходимо указать дату установки ПО!";
+    internal const string InstalledProductRequired = "Необходимо указать какое ПО установлено!";
+    internal const string DistributionRequired = "Необходимо указать где находится дистрибутив!";
+    internal const string InstallationDateAfterUninstall = "Дата установки ПО не может быть больше даты его деинсталляции!";
+
+    /// <summary>Собирает все применимые ошибки установки ПО.</summary>
+    public IReadOnlyList<string> ValidateAll()
     {
+        var errors = new List<string>();
         if (InstalledAt is null)
-            return "Укажите дату установки.";
-        if (SoftwareId is null)
-            return "Выберите программное обеспечение.";
-        if (string.IsNullOrWhiteSpace(Installed))
-            return "Укажите установленную версию.";
+            errors.Add(InstallationDateRequired);
+        if (SoftwareId is null or <= 0 || string.IsNullOrWhiteSpace(Installed))
+            errors.Add(InstalledProductRequired);
         if (string.IsNullOrWhiteSpace(Distribution))
-            return "Укажите дистрибутив.";
-        if (UninstalledAt is not null && InstalledAt.Value.Date > UninstalledAt.Value.Date)
-            return "Дата установки не может быть позже деинсталляции.";
-        return null;
+            errors.Add(DistributionRequired);
+        if (InstalledAt?.Date > UninstalledAt?.Date)
+            errors.Add(InstallationDateAfterUninstall);
+        return errors;
     }
 
     /// <summary>Добавляет или обновляет запись с эксклюзивной датой деинсталляции.</summary>
@@ -90,7 +97,7 @@ public sealed class EquipmentSoftwareInstallation
     internal async Task<int> SaveEnlistedAsync(DbConnection connection, DbTransaction transaction, CancellationToken ct)
     {
         var sql = Id == 0 ? SQLQueries.INSERT_ОборудованиеПОEnlisted : SQLQueries.UPDATE_ID_ОборудованиеПОEnlisted;
-        var proof = await connection.QuerySingleOrDefaultAsync<SoftwareWriteProof>(new CommandDefinition(sql, WriteParameters(), transaction,
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<SoftwareWriteProof>(new CommandDefinition(sql, WriteParameters(), transaction,
             commandType: CommandType.Text, cancellationToken: ct));
         var result = proof?.ConfirmedInstallationId;
         if (result == 0)

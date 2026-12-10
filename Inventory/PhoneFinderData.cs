@@ -30,7 +30,14 @@ public sealed class FinderTelRow
     public string? FullNumber { get; init; }
     public int? PhoneTypeId { get; init; }
     public string? Subscriber { get; init; }
+
+    /// <summary>Сотрудник, указанный на телефонном номере, не текущий владелец фильтра.</summary>
+    public int? SubscriberEmployeeId { get; init; }
+
     public int? ConnectionEquipmentId { get; init; }
+
+    /// <summary>Последнее расположение именно оборудования подключения.</summary>
+    public int? ConnectionLocationId { get; init; }
 }
 
 /// <summary>Название и иконка типа номера.</summary>
@@ -117,13 +124,13 @@ public static class PhoneFinderData
         var sql = string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_FinderPage, filtered, order);
         parameters.Add("FirstRow", (page - 1L) * size + 1);
         parameters.Add("LastRow", (long)page * size);
-        return db.RunDbAsync(async connection =>
-        {
-            using var result = await connection.QueryMultipleAsync(new CommandDefinition(sql, parameters, cancellationToken: ct));
-            var total = await result.ReadSingleAsync<int>();
-            var rows = (await result.ReadAsync<TRow>()).AsList();
-            return new PhoneFinderPage<TRow>(rows, total);
-        });
+        return db.RunDbAsync(connection => connection.QueryMultipleWithSqlContextAsync(
+            new CommandDefinition(sql, parameters, cancellationToken: ct), async result =>
+            {
+                var total = await result.ReadSingleAsync<int>();
+                var rows = (await result.ReadAsync<TRow>()).AsList();
+                return new PhoneFinderPage<TRow>(rows, total);
+            }));
     }
 
     /// <summary>Дозированная выборка значений колонки, уже проверенной по схеме.</summary>
@@ -132,13 +139,13 @@ public static class PhoneFinderData
     {
         var sql = string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_FinderDistinct, Filter(source, where), $"[{column}]");
         parameters.Add("Limit", limit);
-        return db.RunDbAsync<IReadOnlyList<object?>>(async connection =>
-        {
-            await using var reader = await connection.ExecuteReaderAsync(new CommandDefinition(sql, parameters, cancellationToken: ct));
-            var values = new List<object?>();
-            while (await reader.ReadAsync(ct)) values.Add(reader.IsDBNull(0) ? null : reader.GetValue(0));
-            return values;
-        });
+        return db.RunDbAsync(connection => connection.ReadWithSqlContextAsync<IReadOnlyList<object?>>(
+            new CommandDefinition(sql, parameters, cancellationToken: ct), async reader =>
+            {
+                var values = new List<object?>();
+                while (await reader.ReadAsync(ct)) values.Add(reader.IsDBNull(0) ? null : reader.GetValue(0));
+                return values;
+            }));
     }
 
     private static string Filter(string source, string? where) =>

@@ -161,24 +161,32 @@ public static class TerritorialEntityRules
     public static IReadOnlyList<string> Validate(TerritorialEntityRecord value)
     {
         var errors = new List<string>();
+        Required(value.Name, "Название территории на русском языке", 80);
+        Required(value.CountryCode, "Тел. код страны", 20);
+        Required(value.Direction, "Направление", 300);
         if (!Enum.IsDefined(value.Type)) errors.Add("Выберите тип территории.");
-        if (!IsRequiredText(value.Name) || value.Name.Length > 80) errors.Add("Укажите название территории на русском языке (до 80 символов).");
-        if (!IsRequiredText(value.CountryCode) || value.CountryCode.Length > 20) errors.Add("Укажите телефонный код страны (до 20 символов).");
-        if (!IsRequiredText(value.Direction) || value.Direction.Length > 300) errors.Add("Укажите направление (до 300 символов).");
         if (value.AlternateName.Length > 80 || value.Caption.Length > 50 || value.AlternateCaption.Length > 50 || value.Abbreviation.Length > 4)
             errors.Add("Проверьте длину альтернативных названий и аббревиатуры.");
         if (value.CountryClassification is <= 0) errors.Add("Код ОКСМ должен быть положительным целым числом.");
         return errors;
+
+        void Required(string text, string label, int limit)
+        {
+            if (!IsRequiredText(text)) errors.Add($"Не заполнено поле «{label}»");
+            else if (text.Length > limit) errors.Add($"Поле «{label}» не может содержать более {limit} символов.");
+        }
     }
 
     /// <summary>Проверяет редактируемые поля телефонного кода. Нулевой тип связи допустим.</summary>
     public static IReadOnlyList<string> Validate(PhoneCodeEntityRecord value)
     {
         var errors = new List<string>();
-        if (value.TerritoryId <= 0) errors.Add("Выберите территорию.");
-        if (!IsRequiredText(value.Code) || value.Code.Length > 20) errors.Add("Укажите телефонный код (до 20 символов).");
-        if (value.Length is < 1 or > byte.MaxValue) errors.Add("Укажите целую длину кода области от 1 до 255.");
-        if (value.TypeId < 0) errors.Add("Выберите тип телефонной связи.");
+        if (value.TerritoryId <= 0) errors.Add("Не заполнено поле «Территория»");
+        if (!IsRequiredText(value.Code)) errors.Add("Не заполнено поле «Телефонный код»");
+        else if (value.Code.Length > 20) errors.Add("Телефонный код не может содержать более 20 символов.");
+        if (value.Length == 0) errors.Add("Не заполнено поле «Длина кода области»");
+        else if (value.Length is < 1 or > byte.MaxValue) errors.Add("Укажите целую длину кода области от 1 до 255.");
+        if (value.TypeId < 0) errors.Add("Не заполнено поле «Тип телефонной связи»");
         if (value.Comment.Length > 100) errors.Add("Комментарий не должен превышать 100 символов.");
         return errors;
     }

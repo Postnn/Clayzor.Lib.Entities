@@ -49,14 +49,15 @@ public static class MaintenanceData
     /// <summary>Читает работы с фильтром и порядком из доверенного SQL-билдера грида.</summary>
     public static Task<MaintenanceList> ReadAsync(DbManager db, CancellationToken ct = default,
         string? gridPredicate = null, DynamicParameters? parameters = null, string? gridOrderBy = null) =>
-        db.RunDbAsync(async connection =>
-        {
-            using var result = await connection.QueryMultipleAsync(
-                new CommandDefinition(string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_РегламентныеРаботы,
-                    gridPredicate ?? "1=1", gridOrderBy ?? "ВыполнитьДо ASC, КодРегламентныхРабот ASC"), parameters, commandType: CommandType.Text, cancellationToken: ct));
-            var now = await result.ReadSingleAsync<DateTime>();
-            return new MaintenanceList(now, (await result.ReadAsync<MaintenanceWork>()).AsList());
-        });
+        db.RunDbAsync(connection => connection.QueryMultipleWithSqlContextAsync(
+            new CommandDefinition(string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_РегламентныеРаботы,
+                gridPredicate ?? "1=1", gridOrderBy ?? "ВыполнитьДо ASC, КодРегламентныхРабот ASC"), parameters,
+                commandType: CommandType.Text, cancellationToken: ct),
+            async result =>
+            {
+                var now = await result.ReadSingleAsync<DateTime>();
+                return new MaintenanceList(now, (await result.ReadAsync<MaintenanceWork>()).AsList());
+            }));
 
     /// <summary>Читает значения разрешённой колонки, включая пустые значения, с запасом для признака лимита.</summary>
     public static async Task<IReadOnlyList<object?>> ReadFilterValuesAsync(DbManager db, string column, int limit, CancellationToken ct)
@@ -64,15 +65,16 @@ public static class MaintenanceData
         if (!FilterColumns.Contains(column, StringComparer.Ordinal))
             throw new ArgumentException("Фильтрация по этой колонке недоступна.", nameof(column));
         var sql = string.Format(CultureInfo.InvariantCulture, SQLQueries.SELECT_РегламентныеРаботыЗначенияФильтра, $"[{column}]");
-        return await db.RunDbAsync<IReadOnlyList<object?>>(async connection =>
-        {
-            using var reader = await connection.ExecuteReaderAsync(new CommandDefinition(sql,
-                new { sampleLimit = Math.Clamp(limit, 1, 100) + 2 }, commandType: CommandType.Text, cancellationToken: ct));
-            var values = new List<object?>();
-            while (await reader.ReadAsync(ct))
-                values.Add(reader.IsDBNull(0) ? null : reader.GetValue(0));
-            return values;
-        });
+        return await db.RunDbAsync(connection => connection.ReadWithSqlContextAsync<IReadOnlyList<object?>>(
+            new CommandDefinition(sql, new { sampleLimit = Math.Clamp(limit, 1, 100) + 2 },
+                commandType: CommandType.Text, cancellationToken: ct),
+            async reader =>
+            {
+                var values = new List<object?>();
+                while (await reader.ReadAsync(ct))
+                    values.Add(reader.IsDBNull(0) ? null : reader.GetValue(0));
+                return values;
+            }));
     }
 
     /// <summary>Сопоставляет роли триггера с разрешением INSERT текущего SQL-контекста.</summary>
@@ -94,17 +96,17 @@ public static class MaintenanceData
                 await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 var actor = await Employee.GetCurrentWithRolesAsync(connection, transaction, principal, ct);
                 if (actor is null || actor.Id != expectedEmployeeId || !HasCompletingRole(actor) ||
-                    !await connection.QuerySingleAsync<bool>(new CommandDefinition(SQLQueries.SELECT_РегламентныеРаботыРазрешение,
+                    !await connection.QuerySingleWithSqlContextAsync<bool>(new CommandDefinition(SQLQueries.SELECT_РегламентныеРаботыРазрешение,
                         transaction: transaction, commandType: CommandType.Text, cancellationToken: ct)))
                     throw new MaintenanceRejectedException("У вас нет права подтверждать выполнение.");
-                if (!await connection.QuerySingleAsync<bool>(new CommandDefinition(
+                if (!await connection.QuerySingleWithSqlContextAsync<bool>(new CommandDefinition(
                         SQLQueries.SELECT_РегламентнаяРаботаДоступна, new { id }, transaction,
                         commandType: CommandType.Text, cancellationToken: ct)))
                     throw new MaintenanceRejectedException("Работа удалена, недоступна или ещё не утверждена.");
 
                 ct.ThrowIfCancellationRequested();
                 dispatched = true;
-                var count = await connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_РегламентныеРаботыВыполнение,
+                var count = await connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.INSERT_РегламентныеРаботыВыполнение,
                     new { id }, transaction, commandType: CommandType.Text, cancellationToken: ct));
                 await transaction.CommitAsync(ct);
                 return count;
@@ -126,7 +128,7 @@ public static class MaintenanceData
         actor.HasRole(Роли.Администратор_тарифов_связи);
 
     private static Task<bool> ReadFlagAsync(DbManager db, string query, object? parameters, CancellationToken ct) =>
-        db.RunDbAsync(connection => connection.QuerySingleAsync<bool>(
+        db.RunDbAsync(connection => connection.QuerySingleWithSqlContextAsync<bool>(
             new CommandDefinition(query, parameters, commandType: CommandType.Text, cancellationToken: ct)));
 }
 

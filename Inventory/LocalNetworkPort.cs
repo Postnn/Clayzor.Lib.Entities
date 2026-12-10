@@ -117,13 +117,17 @@ public sealed class LocalNetworkPort
     }
 
     /// <summary>Проверяет обязательного заказчика и связь розетки с сотрудником или подключённым текстом.</summary>
-    public string? Validate()
+    public string? Validate() => ValidateInput().FirstOrDefault();
+
+    /// <summary>Возвращает все ошибки шапки в порядке проверок формы.</summary>
+    public IReadOnlyList<string> ValidateInput()
     {
+        var errors = new List<string>(2);
         if (PersonCustomerId <= 0)
-            return "Не выбран заказчик.";
-        if (SocketId is > 0 && EmployeeId is null && string.IsNullOrEmpty(Connected))
-            return "Вы указали розетку. В этом случае необходимо указать сотрудника или что подключено.";
-        return null;
+            errors.Add("Не выбран заказчик.");
+        if (SocketId is > 0 && (EmployeeId is null or <= 0) && (string.IsNullOrEmpty(Connected) || Connected == "0"))
+            errors.Add("Вы указали розетку. В этом случае необходимо указать сотрудника или что подключено.");
+        return errors;
     }
 
     /// <summary>Атомарно сохраняет обычное редактирование, переключение или обмен с проверкой актуальных записей.</summary>
@@ -185,7 +189,7 @@ public sealed class LocalNetworkPort
         {
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             RequireEmployee(await Employee.GetCurrentAsync(connection, transaction, principal, ct), expectedEmployeeId);
-            var status = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(sql, parameters, transaction,
+            var status = await connection.ExecuteScalarWithSqlContextAsync<int?>(new CommandDefinition(sql, parameters, transaction,
                 commandType: CommandType.Text, cancellationToken: ct));
             CheckSaveStatus(status);
             await transaction.CommitAsync(ct);

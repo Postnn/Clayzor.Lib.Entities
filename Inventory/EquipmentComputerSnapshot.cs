@@ -116,23 +116,28 @@ public sealed class EquipmentComputerSnapshot
     /// <param name="today">Текущий календарный день, определённый вызывающим контекстом.</param>
     /// <param name="memoryBanks">Число банков RAM фактической модели; null отключает эту проверку.</param>
     /// <returns>Текст первой ошибки либо null для допустимой конфигурации.</returns>
-    public string? ValidateConfiguration(DateTime today, int? memoryBanks = null)
+    public string? ValidateConfiguration(DateTime today, int? memoryBanks = null) =>
+        ValidateConfigurationAll(today, memoryBanks).FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки стандартных конфигураций и объёма RAM.</summary>
+    public IReadOnlyList<string> ValidateConfigurationAll(DateTime today, int? memoryBanks = null)
     {
+        var errors = new List<string>();
         if (Configuration1Id is not null && Configuration1Date is null)
-            return "Необходимо указать дату Стандартной конфигурации 1!";
+            errors.Add("Необходимо указать дату Стандартной конфигурации 1!");
         if (Configuration2Id is not null && Configuration2Date is null)
-            return "Необходимо указать дату Стандартной конфигурации 2!";
+            errors.Add("Необходимо указать дату Стандартной конфигурации 2!");
         if (Configuration1Id is null && (Configuration1Date is not null || Configuration2Id is not null))
-            return "Необходимо указать Стандартную конфигурацию 1!";
+            errors.Add("Необходимо указать Стандартную конфигурацию 1!");
         if (Configuration2Id is null && Configuration2Date is not null)
-            return "Необходимо указать Стандартную конфигурацию 2!";
+            errors.Add("Необходимо указать Стандартную конфигурацию 2!");
         if (Configuration1Date?.Date > today.Date)
-            return "Дата Стандартной конфигурации 1 не может быть больше текущей!";
+            errors.Add("Дата Стандартной конфигурации 1 не может быть больше текущей!");
         if (Configuration2Date?.Date > today.Date)
-            return "Дата Стандартной конфигурации 2 не может быть больше текущей!";
+            errors.Add("Дата Стандартной конфигурации 2 не может быть больше текущей!");
         if (memoryBanks is not null && RamComponents.Count > memoryBanks.Value)
-            return $"Количество компонентов RAM ({RamComponents.Count}) превышает число банков памяти модели ({memoryBanks.Value}).";
-        return null;
+            errors.Add($"Количество компонентов RAM ({RamComponents.Count}) превышает число банков памяти модели ({memoryBanks.Value}).");
+        return errors;
     }
 
     /// <summary>Сохраняет дневной снимок через подтверждённый UPSERT.</summary>
@@ -147,7 +152,7 @@ public sealed class EquipmentComputerSnapshot
         {
             throw new EquipmentComputerWriteRejectedException("Суммарный объём компонентов превышает допустимое значение.");
         }
-        var proof = await connection.QuerySingleOrDefaultAsync<ComputerWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<ComputerWriteProof>(new CommandDefinition(
             SQLQueries.UPDATE_КомпьютерыEnlisted, parameters, transaction, commandType: CommandType.Text, cancellationToken: ct));
         var rejection = proof?.Status switch
         {

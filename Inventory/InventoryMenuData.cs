@@ -1,5 +1,5 @@
+using Microsoft.Data.SqlClient;
 using Clayzor.Lib.DALC;
-using Clayzor.Lib.Entities.DynamicGrid;
 
 namespace Clayzor.Lib.Entities.Inventory;
 
@@ -10,17 +10,24 @@ public static class InventoryMenuData
     public static async Task<InventoryMenuLoadResult> LoadAsync(
         DbManager db, int? currentQueryId, CancellationToken cancellationToken = default)
     {
-        var rows = await DynamicSql.QueryRowsAsync(
-            db, SQLQueries.SELECT_ЗапросыДляМенюИнвентаризации, null, cancellationToken);
-        var items = rows.Select(Map).ToList();
+        var rows = await db.QueryRequiredAsync<object>(
+            SQLQueries.SELECT_ЗапросыДляМенюИнвентаризации, null, cancellationToken);
+        var items = rows.Select(row => Map((IReadOnlyDictionary<string, object?>)row)).ToList();
         var current = items.FirstOrDefault(item => item.Id == currentQueryId);
 
         if (current is null && currentQueryId is > 0)
         {
-            var currentRows = await DynamicSql.QueryRowsAsync(
-                db, SQLQueries.SELECT_ЗапросДляМенюИнвентаризации,
-                new { Id = currentQueryId.Value }, cancellationToken);
-            current = currentRows.Select(Map).FirstOrDefault();
+            try
+            {
+                var currentRows = await db.QueryRequiredAsync<object>(
+                    SQLQueries.SELECT_ЗапросДляМенюИнвентаризации,
+                    new { Id = currentQueryId.Value }, cancellationToken);
+                current = currentRows.Select(row => Map((IReadOnlyDictionary<string, object?>)row)).FirstOrDefault();
+            }
+            catch (SqlException exception)
+            {
+                return new InventoryMenuLoadResult { Items = items, ContextQueryLoadError = exception };
+            }
         }
 
         return new InventoryMenuLoadResult { Items = items, CurrentQuery = current };

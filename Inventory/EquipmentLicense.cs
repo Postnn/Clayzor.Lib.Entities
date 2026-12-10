@@ -80,25 +80,31 @@ public sealed class EquipmentLicense
     }
 
     /// <summary>Проверяет обязательные поля по типу лицензии.</summary>
-    public string? Validate(LicenseType? type)
+    public string? Validate(LicenseType? type) => ValidateAll(type).FirstOrDefault();
+
+    /// <summary>Собирает все применимые ошибки для выбранного типа лицензии.</summary>
+    public IReadOnlyList<string> ValidateAll(LicenseType? type)
     {
         if (type is null || LicenseTypeId != type.Id)
-            return "Выберите тип лицензирования.";
+            return ["Необходимо указать тип лицензирования!"];
+        var errors = new List<string>();
         if (type.Resale == 0 && string.IsNullOrWhiteSpace(LicenseeNumber))
-            return "Укажите номер лицензиата.";
-        if (type.Temporary > 0 && (DateFrom is null || DateTo is null))
-            return "Укажите срок действия временной лицензии.";
-        if (DateFrom is not null && DateTo is not null && DateFrom.Value.Date > DateTo.Value.Date)
-            return "Начало действия не может быть позже окончания.";
+            errors.Add("Необходимо указать номер лицензиата!");
+        if (type.Temporary > 0 && DateFrom is null)
+            errors.Add("Необходимо указать дату начала действия лицензии!");
+        if (type.Temporary > 0 && DateTo is null)
+            errors.Add("Необходимо указать дату окончания действия лицензии!");
+        if (DateFrom?.Date > DateTo?.Date)
+            errors.Add("Дата начала действия лицензии не может быть больше даты ее окончания!");
         if (ServerCount is null)
-            return "Укажите количество серверов.";
+            errors.Add("Необходимо указать количество серверов!");
         if (ServerCount < 0)
-            return "Количество серверов не может быть отрицательным.";
+            errors.Add("Количество серверов не может быть отрицательным.");
         if (ClientCount is null || ClientCount == 0)
-            return "Количество клиентов должно быть ненулевым.";
+            errors.Add("Необходимо указать количество клиентов!");
         if (ClientCount < 0)
-            return "Количество клиентов не может быть отрицательным.";
-        return null;
+            errors.Add("Количество клиентов не может быть отрицательным.");
+        return errors;
     }
 
     /// <summary>Добавляет или обновляет лицензию оборудования.</summary>
@@ -106,7 +112,7 @@ public sealed class EquipmentLicense
 
     internal async Task<int> SaveEnlistedAsync(DbConnection connection, DbTransaction transaction, CancellationToken ct)
     {
-        var proof = await connection.QuerySingleOrDefaultAsync<LicenseWriteProof>(new CommandDefinition(
+        var proof = await connection.QuerySingleOrDefaultWithSqlContextAsync<LicenseWriteProof>(new CommandDefinition(
             SQLQueries.UPDATE_SoftEnlisted, WriteParameters(), transaction, commandType: CommandType.Text, cancellationToken: ct));
         if (proof?.ConfirmedEquipmentId == 0)
             throw new EquipmentLicenseWriteRejectedException("Лицензия изменилась или база не подтвердила запись. Обновите данные.");
