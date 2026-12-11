@@ -5,6 +5,9 @@ namespace Clayzor.Lib.Entities.Inventory;
 /// <summary>Тестирование UPS.</summary>
 public sealed class UpsTest
 {
+    /// <summary>Предел замечаний в таблице и представлении тестирования UPS.</summary>
+    public const int IssuesMaxLength = 300;
+
     /// <summary>Идентификатор тестирования.</summary>
     [Column(UpsColumns.КодТестирования)]
     public int Id { get; set; }
