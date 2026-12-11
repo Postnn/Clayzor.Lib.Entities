@@ -65,6 +65,12 @@ public static class LocationSearchData
     public static Task<LocationGridPage<LocationNetworkRow>> ReadNetworkAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
         ReadPageAsync<LocationNetworkRow>(db, SQLQueries.SELECT_LocationNetwork, id, orderBy, page, size, ct);
 
+    /// <summary>Загружает ссылки подключённого оборудования одним запросом для всей локальной сети.</summary>
+    public static Task<IEnumerable<LocationConnectedEquipmentRow>> ReadConnectedEquipmentAsync(
+        DbManager db, int id, CancellationToken ct) =>
+        db.QueryRequiredAsync<LocationConnectedEquipmentRow>(SQLQueries.SELECT_LocationConnectedEquipment,
+            new { LocationId = id }, ct);
+
     /// <summary>Загружает страницу сотрудников.</summary>
     public static Task<LocationGridPage<LocationEmployeeRow>> ReadEmployeesAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
         ReadPageAsync<LocationEmployeeRow>(db, SQLQueries.SELECT_LocationEmployees, id, orderBy, page, size, ct);

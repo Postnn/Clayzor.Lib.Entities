@@ -165,6 +165,17 @@ public sealed class LocationNetworkRow
     public DateTime? ChangedAt { get; set; }
 }
 
+/// <summary>Связь строки локальной сети с подключённым оборудованием.</summary>
+public sealed class LocationConnectedEquipmentRow
+{
+    /// <summary>Код строки локальной сети.</summary>
+    public int NetworkId { get; set; }
+    /// <summary>Код подключённого оборудования.</summary>
+    public int EquipmentId { get; set; }
+    /// <summary>Сетевое имя в ячейке подключения.</summary>
+    public string NetworkName { get; set; } = "";
+}
+
 /// <summary>Сотрудник в расположении.</summary>
 public sealed class LocationEmployeeRow
 {

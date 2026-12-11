@@ -4635,6 +4635,24 @@ ELSE
                              WHERE later.КодОборудования=equipment.КодОборудования AND later.От>location.От));
         """;
 
+    /// <summary>Подключённое оборудование всех строк локальной сети без построчных запросов.</summary>
+    internal const string SELECT_LocationConnectedEquipment = """
+        SELECT net.КодЛокальнойСети AS NetworkId,       -- код строки локальной сети
+               equipment.КодОборудования AS EquipmentId, -- код подключённого оборудования
+               equipment.СетевоеИмя AS NetworkName       -- сетевое имя из ячейки подключения
+        FROM dbo.vwЛокальнаяСетьСписок net
+        JOIN dbo.vwОборудование equipment
+          ON equipment.СетевоеИмя<>''
+         AND CHARINDEX(' '+equipment.СетевоеИмя+' ',
+                       ' '+REPLACE(REPLACE(net.Подключено,';',' '),',',' ')+' ')>0
+        WHERE net.КодОборудования IN (
+            SELECT source.КодОборудования FROM dbo.vwОборудование source
+            JOIN dbo.ОборудованиеРасположение location ON location.КодОборудования=source.КодОборудования
+            WHERE location.КодРасположения=@LocationId AND source.Списано IS NULL
+              AND NOT EXISTS(SELECT 1 FROM dbo.ОборудованиеРасположение later
+                             WHERE later.КодОборудования=source.КодОборудования AND later.От>location.От));
+        """;
+
     /// <summary>Сотрудники и принтеры по умолчанию в расположении.</summary>
     internal const string SELECT_LocationEmployees = """
         SELECT workplace.КодСотрудника AS Id,          -- код сотрудника
