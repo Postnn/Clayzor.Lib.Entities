@@ -107,7 +107,12 @@ public sealed class EquipmentSimService
     public string? Validate(DateTime today) => ValidateAll(today).FirstOrDefault();
 
     /// <summary>Собирает все применимые ошибки фактических дат и идентификации услуги.</summary>
-    public IReadOnlyList<string> ValidateAll(DateTime today)
+    public IReadOnlyList<string> ValidateAll(DateTime today) => ValidateFields(today, validateIdentity: true);
+
+    /// <summary>При редактировании проверяет только изменяемые поля, имя и тип берутся из сохранённой строки.</summary>
+    internal string? ValidateForSave(DateTime today) => ValidateFields(today, validateIdentity: Id <= 0).FirstOrDefault();
+
+    private IReadOnlyList<string> ValidateFields(DateTime today, bool validateIdentity)
     {
         var errors = new List<string>();
         if (DateFrom is null)
@@ -116,10 +121,13 @@ public sealed class EquipmentSimService
             errors.Add("Дата подключения услуги не может быть больше даты ее отключения!");
         if (DateFrom?.Date > today.Date || DateTo?.Date > today.Date)
             errors.Add("Дата подключения или отключения услуги не может быть в будущем!");
-        if (string.IsNullOrWhiteSpace(ServiceTypeId) && string.IsNullOrWhiteSpace(ServiceName))
-            errors.Add("Не указан тип услуги!");
-        else if (string.IsNullOrWhiteSpace(ServiceName))
-            errors.Add("Укажите название услуги.");
+        if (validateIdentity)
+        {
+            if (string.IsNullOrWhiteSpace(ServiceTypeId) && string.IsNullOrWhiteSpace(ServiceName))
+                errors.Add("Не указан тип услуги!");
+            else if (string.IsNullOrWhiteSpace(ServiceName))
+                errors.Add("Укажите название услуги.");
+        }
         return errors;
     }
 

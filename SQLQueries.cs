@@ -2105,10 +2105,26 @@ SELECT КодТипаДопУслугиСотОператора, -- строко
 FROM ТипыДопУслугСотОператора
 ORDER BY ДопУслугаСотОператора";
 
+    // For edits the identity must not depend on either the input values or the sizes of their SQL parameters.
+    private const string INIT_ИдентичностьУслугиSIM = @"
+DECLARE @EffectiveServiceType nvarchar(max) = @КодТипаДопУслугиСотОператора;
+DECLARE @EffectiveServiceName nvarchar(max) = @ДопУслугаСотОператора;
+";
+
+    private const string SELECT_СохранённаяИдентичностьУслугиSIM = @"
+    SELECT @EffectiveServiceType = S.КодТипаДопУслугиСотОператора, -- исходный тип услуги
+           @EffectiveServiceName = S.ДопУслугаСотОператора -- исходное название услуги
+    FROM vwSIMКартыДопУслугиСотОператора AS S WITH (UPDLOCK, HOLDLOCK)
+    WHERE S.КодSIMКартыДопУслугиСотОператора = @КодSIMКартыДопУслугиСотОператора
+      AND S.НомерТелефона = @НомерТелефона
+      AND S.Изменено = @ИсходноеИзменено;
+";
+
     /// <summary>Добавление или изменение услуги только для исходной актуальной SIM.</summary>
     public const string UPDATE_SIMКартыДопУслугиСотОператора = @"
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
+" + INIT_ИдентичностьУслугиSIM + @"
 BEGIN TRY
     BEGIN TRANSACTION;
     IF ISNULL(@НомерТелефона, '') = ''
@@ -2116,9 +2132,15 @@ BEGIN TRY
     IF NOT EXISTS (SELECT 1 FROM vwSIMКарты WITH (UPDLOCK, HOLDLOCK)
                    WHERE КодОборудования = @КодОборудования AND НомерТелефона = @НомерТелефона)
         RAISERROR('SIM или её привязка к оборудованию изменилась. Обновите данные.', 16, 1);
-    IF EXISTS (SELECT 1 FROM vwSIMКартыДопУслугиСотОператора
-               WHERE КодТипаДопУслугиСотОператора = @КодТипаДопУслугиСотОператора
-                 AND ДопУслугаСотОператора = @ДопУслугаСотОператора
+    IF ISNULL(@КодSIMКартыДопУслугиСотОператора, 0) <> 0
+    BEGIN
+" + SELECT_СохранённаяИдентичностьУслугиSIM + @"
+        IF @@ROWCOUNT <> 1
+            RAISERROR('Дополнительная услуга SIM была изменена или удалена другим пользователем.', 16, 1);
+    END;
+    IF EXISTS (SELECT 1 FROM vwSIMКартыДопУслугиСотОператора WITH (UPDLOCK, HOLDLOCK)
+               WHERE ISNULL(КодТипаДопУслугиСотОператора, '') = ISNULL(@EffectiveServiceType, '')
+                 AND ДопУслугаСотОператора = @EffectiveServiceName
                  AND НомерТелефона = @НомерТелефона
                  AND КодSIMКартыДопУслугиСотОператора <> ISNULL(@КодSIMКартыДопУслугиСотОператора, 0)
                  AND @От < ISNULL(До, '20500101')
@@ -2129,8 +2151,6 @@ BEGIN TRY
         UPDATE vwSIMКартыДопУслугиСотОператора
         SET От = @От, -- дата подключения
             До = @До, -- эксклюзивная дата прекращения
-            КодТипаДопУслугиСотОператора = @КодТипаДопУслугиСотОператора, -- тип услуги
-            ДопУслугаСотОператора = @ДопУслугаСотОператора, -- название
             СтоимостьВключения = @СтоимостьВключения, -- стоимость включения
             СтоимостьВдень = @СтоимостьВдень, -- стоимость в день
             СтоимостьВмесяц = @СтоимостьВмесяц -- стоимость в месяц
@@ -2139,6 +2159,21 @@ BEGIN TRY
           AND Изменено = @ИсходноеИзменено;
         IF @@ROWCOUNT <> 1
             RAISERROR('Дополнительная услуга SIM была изменена или удалена другим пользователем.', 16, 1);
+        IF NOT EXISTS (
+            SELECT CONVERT(varbinary(max), CONVERT(nvarchar(max), S.КодТипаДопУслугиСотОператора)), -- сохранённый тип
+                   DATALENGTH(CONVERT(nvarchar(max), S.КодТипаДопУслугиСотОператора)), -- длина сохранённого типа
+                   CONVERT(varbinary(max), CONVERT(nvarchar(max), S.ДопУслугаСотОператора)), -- сохранённое название
+                   DATALENGTH(CONVERT(nvarchar(max), S.ДопУслугаСотОператора)) -- длина сохранённого названия
+            FROM vwSIMКартыДопУслугиСотОператора AS S WITH (UPDLOCK, HOLDLOCK)
+            WHERE S.КодSIMКартыДопУслугиСотОператора = @КодSIMКартыДопУслугиСотОператора
+              AND S.НомерТелефона = @НомерТелефона
+            INTERSECT
+            SELECT CONVERT(varbinary(max), @EffectiveServiceType), -- исходный тип
+                   DATALENGTH(@EffectiveServiceType), -- длина исходного типа
+                   CONVERT(varbinary(max), @EffectiveServiceName), -- исходное название
+                   DATALENGTH(@EffectiveServiceName) -- длина исходного названия
+        )
+            RAISERROR('База не подтвердила сохранение дополнительной услуги.', 16, 1);
     END
     ELSE
     BEGIN
@@ -2177,6 +2212,7 @@ DECLARE @ConfirmedServiceId int = NULL;
 DECLARE @Affected int;
 DECLARE @SavedAt datetime = NULL;
 DECLARE @IsInsert bit = CASE WHEN ISNULL(@КодSIMКартыДопУслугиСотОператора, 0) = 0 THEN 1 ELSE 0 END;
+""" + INIT_ИдентичностьУслугиSIM + """
 
 IF ISNULL(@НомерТелефона, '') = ''
 BEGIN
@@ -2192,10 +2228,16 @@ IF @Status = 0 AND NOT EXISTS (
 )
     SET @Status = 1;
 
+IF @Status = 0 AND @IsInsert = 0
+BEGIN
+""" + SELECT_СохранённаяИдентичностьУслугиSIM + """
+    IF @@ROWCOUNT <> 1 SET @Status = 3;
+END;
+
 IF @Status = 0 AND EXISTS (
     SELECT 1 FROM vwSIMКартыДопУслугиСотОператора WITH (UPDLOCK, HOLDLOCK)
-    WHERE КодТипаДопУслугиСотОператора = @КодТипаДопУслугиСотОператора
-      AND ДопУслугаСотОператора = @ДопУслугаСотОператора
+    WHERE ISNULL(КодТипаДопУслугиСотОператора, '') = ISNULL(@EffectiveServiceType, '')
+      AND ДопУслугаСотОператора = @EffectiveServiceName
       AND НомерТелефона = @НомерТелефона
       AND КодSIMКартыДопУслугиСотОператора <> ISNULL(@КодSIMКартыДопУслугиСотОператора, 0)
       AND @От < ISNULL(До, '20500101')
@@ -2208,8 +2250,6 @@ BEGIN
     UPDATE vwSIMКартыДопУслугиСотОператора
     SET От = @От, -- дата подключения
         До = @До, -- эксклюзивная дата прекращения
-        КодТипаДопУслугиСотОператора = @КодТипаДопУслугиСотОператора, -- тип услуги
-        ДопУслугаСотОператора = @ДопУслугаСотОператора, -- название
         СтоимостьВключения = @СтоимостьВключения, -- стоимость включения
         СтоимостьВдень = @СтоимостьВдень, -- стоимость в день
         СтоимостьВмесяц = @СтоимостьВмесяц -- стоимость в месяц
@@ -2286,7 +2326,8 @@ IF @Status = 0
               AND НомерТелефона = @НомерТелефона
               AND (@IsInsert = 0 OR Сохранено = @SavedAt)
             INTERSECT
-            SELECT CONVERT(varbinary(max), CONVERT(nvarchar(max), @КодТипаДопУслугиСотОператора)), DATALENGTH(CONVERT(nvarchar(max), @КодТипаДопУслугиСотОператора)), CONVERT(varbinary(max), CONVERT(nvarchar(max), @ДопУслугаСотОператора)), DATALENGTH(CONVERT(nvarchar(max), @ДопУслугаСотОператора)),
+            SELECT CONVERT(varbinary(max), @EffectiveServiceType), DATALENGTH(@EffectiveServiceType),
+                   CONVERT(varbinary(max), @EffectiveServiceName), DATALENGTH(@EffectiveServiceName),
                    @От, @До, @СтоимостьВключения, @СтоимостьВдень, @СтоимостьВмесяц
         ))
     SET @Status = 5;
