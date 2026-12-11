@@ -8,6 +8,9 @@ namespace Clayzor.Lib.Entities.Inventory;
 /// <summary>Период ответственности сотрудника за оборудование.</summary>
 public sealed class EquipmentResponsiblePeriod
 {
+    /// <summary>Предел поля примечаний существующей записи ответственности.</summary>
+    public const int NotesMaxLength = 255;
+
     /// <summary>Идентификатор оборудования.</summary>
     [Column(EquipmentColumns.КодОборудования)]
     public int EquipmentId { get; set; }

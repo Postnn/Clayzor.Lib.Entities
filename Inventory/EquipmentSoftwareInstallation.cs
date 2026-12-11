@@ -9,6 +9,9 @@ namespace Clayzor.Lib.Entities.Inventory;
 /// <summary>Запись установки программного обеспечения.</summary>
 public sealed class EquipmentSoftwareInstallation
 {
+    /// <summary>Предел поля примечаний установки в legacy и существующем хранилище.</summary>
+    public const int NotesMaxLength = 1000;
+
     /// <summary>Идентификатор записи установки.</summary>
     [Column(SoftwareInstallationColumns.КодОборудованияПО)]
     public int Id { get; set; }
