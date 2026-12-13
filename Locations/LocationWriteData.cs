@@ -29,9 +29,27 @@ public static class LocationNameRules
     }
 }
 
+/// <summary>Ограничения перемещения расположений.</summary>
+public static class LocationMoveRules
+{
+    /// <summary>Требует розетку при перемещении рабочего места, как и триггер расположений.</summary>
+    public static void RequireWorkplaceSocket(int workPlace, int socketCount)
+    {
+        if (workPlace == 1 && socketCount == 0)
+            throw new LocationRuleException(
+                "На расположении рабочего места должна быть розетка. Добавьте её или снимите признак «Рабочее место».");
+    }
+}
+
 /// <summary>Запись расположений через существующие представления и SQL-триггеры.</summary>
 public static class LocationWriteData
 {
+    private sealed class ParentPaths
+    {
+        public string Path0 { get; set; } = "";
+        public string Path1 { get; set; } = "";
+    }
+
     /// <summary>Читает доступность изменения для UI.</summary>
     public static async Task<LocationAccess> ReadAccessAsync(DbManager db, CancellationToken ct) =>
         (await db.QueryRequiredAsync<LocationAccess>(SQLQueries.SELECT_LocationWriteAccess, null, ct)).Single();
@@ -43,12 +61,19 @@ public static class LocationWriteData
         var parent = parentId is > 0 ? parentId : null;
         return WriteAsync(db, async (connection, transaction, token) =>
         {
-            if (parent is not null && await Scalar<int>(connection, transaction,
-                    SQLQueries.SELECT_LocationParentExists, new { ParentId = parent }, token) != 1)
-                throw new LocationRuleException("Родительское расположение не найдено. Обновите дерево.");
+            ParentPaths? paths = null;
+            if (parent is not null)
+            {
+                paths = await Single<ParentPaths>(connection, transaction,
+                    SQLQueries.SELECT_LocationParentPaths, new { ParentId = parent }, token);
+                if (paths is null)
+                    throw new LocationRuleException("Родительское расположение не найдено. Обновите дерево.");
+            }
             await RequireUniqueAsync(connection, transaction, parent, -1, normalized, token);
+            var path0 = paths is null ? normalized : normalized + "." + paths.Path0;
+            var path1 = paths is null ? normalized : paths.Path1 + "/" + normalized;
             return await Scalar<int>(connection, transaction,
-                SQLQueries.INSERT_Location, new { Name = normalized, ParentId = parent }, token);
+                SQLQueries.INSERT_Location, new { Name = normalized, ParentId = parent, Path0 = path0, Path1 = path1 }, token);
         }, ct);
     }
 
@@ -68,6 +93,62 @@ public static class LocationWriteData
             if (affected != 1)
                 throw new LocationRuleException("Расположение было изменено другим пользователем. Обновите форму.");
             return original.Id;
+        }, ct);
+    }
+
+    /// <summary>Переподчиняет расположение с проверкой snapshot, циклов и уникальности названия.</summary>
+    public static Task<bool> ReparentAsync(DbManager db, int id, int? parentId, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя переместить.");
+        if (id == parentId)
+            throw new LocationRuleException("Расположение нельзя сделать дочерним для самого себя.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            var current = await Single<LocationDetails>(connection, transaction,
+                SQLQueries.SELECT_LocationDetails, new { Id = id }, token);
+            if (current is null)
+                throw new LocationRuleException("Расположение не найдено. Обновите дерево.");
+            if (current.ParentId == parentId) return true;
+            await RequireMovableAsync(connection, transaction, current, token);
+            if (parentId is not null)
+            {
+                var parent = await Single<LocationDetails>(connection, transaction,
+                    SQLQueries.SELECT_LocationDetails, new { Id = parentId }, token);
+                if (parent is null)
+                    throw new LocationRuleException("Новое родительское расположение не найдено.");
+                if (parent.Left > current.Left && parent.Right < current.Right)
+                    throw new LocationRuleException("Расположение нельзя переместить в его потомка.");
+            }
+            await RequireUniqueAsync(connection, transaction, parentId, id, current.Name, token);
+            var affected = await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationParent,
+                new { Id = id, ParentId = parentId, OriginalParentId = current.ParentId },
+                transaction, cancellationToken: token));
+            if (affected != 1)
+                throw new LocationRuleException("Расположение было изменено другим пользователем. Обновите дерево.");
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Изменяет порядок расположения внутри текущего родителя по алгоритму legacy.</summary>
+    public static Task<bool> ReorderAsync(DbManager db, int id, long newLeft, CancellationToken ct)
+    {
+        if (id <= 0)
+            throw new LocationRuleException("Корневое расположение нельзя переместить.");
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            var current = await Single<LocationDetails>(connection, transaction,
+                SQLQueries.SELECT_LocationDetails, new { Id = id }, token);
+            if (current is null)
+                throw new LocationRuleException("Расположение не найдено. Обновите дерево.");
+            if (current.Left == newLeft) return true;
+            await RequireMovableAsync(connection, transaction, current, token);
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
+                SQLQueries.UPDATE_LocationOrder,
+                new { Id = id, current.ParentId, NewL = newLeft, OldL = current.Left },
+                transaction, cancellationToken: token));
+            return true;
         }, ct);
     }
 
@@ -133,6 +214,14 @@ public static class LocationWriteData
         }, ct);
     }
 
+    private static async Task RequireMovableAsync(
+        DbConnection connection, DbTransaction transaction, LocationDetails current, CancellationToken ct)
+    {
+        var socketCount = await Scalar<int>(connection, transaction,
+            SQLQueries.SELECT_LocationSocketCount, new { LocationId = current.Id }, ct);
+        LocationMoveRules.RequireWorkplaceSocket(current.WorkPlace, socketCount);
+    }
+
     private static async Task RequireUniqueAsync(
         DbConnection connection, DbTransaction transaction, int? parentId, int excludeId, string name, CancellationToken ct)
     {
@@ -140,6 +229,11 @@ public static class LocationWriteData
                 new { ParentId = parentId, ExcludeId = excludeId, Name = name }, ct) != 0)
             throw new LocationRuleException("Такое расположение уже существует. Введите другое наименование.");
     }
+
+    private static async Task<T?> Single<T>(DbConnection connection, DbTransaction transaction,
+        string sql, object parameters, CancellationToken ct) =>
+        (await connection.QueryWithSqlContextAsync<T>(new CommandDefinition(
+            sql, parameters, transaction, cancellationToken: ct))).SingleOrDefault();
 
     private static Task<T> Scalar<T>(DbConnection connection, DbTransaction transaction,
         string sql, object parameters, CancellationToken ct) =>

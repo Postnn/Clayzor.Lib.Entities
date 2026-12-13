@@ -4721,6 +4721,9 @@ ELSE
         SELECT COUNT(*) FROM dbo.Расположения WITH (UPDLOCK,HOLDLOCK) WHERE КодРасположения=@ParentId;
         """;
 
+    /// <summary>Число розеток расположения для проверки допустимости перемещения рабочего места.</summary>
+    internal const string SELECT_LocationSocketCount = "SELECT COUNT(*) FROM dbo.Розетки WHERE КодРасположения=@LocationId;";
+
     /// <summary>Проверка уникальности наименования среди соседних расположений.</summary>
     internal const string SELECT_LocationSiblingDuplicate = """
         SELECT COUNT(*) FROM dbo.Расположения WITH (HOLDLOCK)
@@ -4728,10 +4731,16 @@ ELSE
           AND Расположение=@Name AND КодРасположения<>@ExcludeId;
         """;
 
+    /// <summary>Пути родителя для начального заполнения Path0/Path1 новой записи.</summary>
+    internal const string SELECT_LocationParentPaths = """
+        SELECT РасположениеPath0 AS Path0,РасположениеPath1 AS Path1
+        FROM dbo.Расположения WHERE КодРасположения=@ParentId;
+        """;
+
     /// <summary>Создание расположения и возврат его постоянного ключа.</summary>
     internal const string INSERT_Location = """
-        INSERT dbo.vwРасположения (Расположение,РабочееМесто,Parent)
-        VALUES (@Name,0,@ParentId);
+        INSERT dbo.vwРасположения (Расположение,РабочееМесто,Parent,РасположениеPath0,РасположениеPath1)
+        VALUES (@Name,0,@ParentId,@Path0,@Path1);
         SELECT CONVERT(int,SCOPE_IDENTITY());
         """;
 
@@ -4740,6 +4749,25 @@ ELSE
         UPDATE dbo.vwРасположения SET Расположение=@Name
         WHERE КодРасположения=@Id AND Расположение=@OriginalName
           AND (Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL));
+        """;
+
+    /// <summary>Переподчинение расположения с проверкой прежнего родителя.</summary>
+    internal const string UPDATE_LocationParent = """
+        UPDATE dbo.vwРасположения SET Parent=@ParentId
+        WHERE КодРасположения=@Id
+          AND (Parent=@OriginalParentId OR (Parent IS NULL AND @OriginalParentId IS NULL));
+        """;
+
+    /// <summary>Изменение порядка расположения по алгоритму legacy с обменом L при движении вниз.</summary>
+    internal const string UPDATE_LocationOrder = """
+        DECLARE @TargetId int;
+        SELECT @TargetId=КодРасположения FROM dbo.vwРасположения
+        WHERE L=@NewL AND (Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL));
+        UPDATE dbo.vwРасположения SET L=@NewL
+        WHERE КодРасположения=@Id AND L=@OldL
+          AND (Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL));
+        IF @OldL<@NewL AND @TargetId IS NOT NULL
+            UPDATE dbo.vwРасположения SET L=@OldL WHERE КодРасположения=@TargetId;
         """;
 
     /// <summary>Закрытие или открытие расположения.</summary>
@@ -4830,7 +4858,7 @@ ELSE
         UPDATE dbo.vwРозетки
         SET Розетка=@Name,Работает=@IsActive,Примечание=@Notes
         WHERE КодРозетки=@Id AND КодРасположения=@OriginalLocationId
-          AND Розетка=@OriginalName AND Работает=@OriginalIsActive AND Примечание=@OriginalNotes;
+          AND Розетка=@OriginalName AND Работает=@OriginalIsActive AND ISNULL(Примечание,'')=@OriginalNotes;
         """;
 
     /// <summary>Перемещение розетки после подтверждённого INSERT/UPDATE.</summary>

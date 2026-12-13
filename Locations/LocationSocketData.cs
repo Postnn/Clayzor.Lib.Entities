@@ -102,7 +102,7 @@ public static class LocationSocketData
                         OriginalLocationId = original.LocationId, OriginalName = original.Name,
                         OriginalIsActive = original.IsActive, OriginalNotes = original.Notes,
                     }, transaction, cancellationToken: token));
-                if (affected != 1)
+                if (affected == 0)
                     throw new LocationRuleException("Розетка была изменена другим пользователем. Обновите форму.");
             }
 
