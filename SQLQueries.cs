@@ -721,6 +721,36 @@ SELECT КодСотрудника AS Id,  -- идентификатор сотр
        Employee AS NameEn    -- имя на английском языке
 FROM Сотрудники";
 
+    /// <summary>Поиск сотрудников штатной процедурой Справочника.</summary>
+    public const string SP_Сотрудники_Поиск = "dbo.sp_Сотрудники_Поиск";
+
+    /// <summary>Имена выбранных сотрудников по списку кодов.</summary>
+    internal const string SELECT_СотрудникиДляПоискаПоСписку = """
+        SELECT КодСотрудника AS Id, -- идентификатор сотрудника
+               Сотрудник AS Name -- отображаемое имя
+        FROM dbo.Сотрудники
+        WHERE КодСотрудника IN @Ids
+        """;
+
+    /// <summary>Узлы дерева организаций с сотрудниками в поддереве.</summary>
+    public const string SELECT_ДеревоПодразделенийСотрудников = """
+        SELECT d.КодДолжности AS Id, -- ключ подразделения
+               CASE WHEN ISNULL(d.Parent, 0) = 0 THEN l.Кличка ELSE d.Подразделение END AS Name, -- подпись узла
+               NULLIF(d.Parent, 0) AS Parent, -- ключ родителя
+               d.L AS SortKey -- порядок подразделений
+        FROM dbo.vwДолжности d
+        INNER JOIN dbo.ЛицаЗаказчики l ON l.КодЛица = d.КодЛица
+        WHERE d.Подразделение <> ''
+          AND EXISTS (
+              SELECT 1 FROM dbo.vwДолжности e
+              WHERE e.L BETWEEN d.L AND d.R AND e.R <= d.R AND e.КодСотрудника IS NOT NULL
+          )
+        """;
+
+    /// <summary>Узлы организаций в порядке вложенных множеств для совместимого клиента дерева.</summary>
+    internal const string SELECT_УзлыОрганизаций =
+        "SELECT t.Id, t.Name, t.Parent FROM (" + SELECT_ДеревоПодразделенийСотрудников + ") t ORDER BY t.SortKey";
+
     /// <summary>Создание оборудования и начальных связанных записей. Возвращает output @КодОборудования.</summary>
     public const string SP_Оборудование_Ins = "dbo.sp_Оборудование_Ins";
 
