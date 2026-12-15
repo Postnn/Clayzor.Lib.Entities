@@ -6,6 +6,53 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // F03. Основная запись и оператор последнего изменения.
+    internal const string SELECT_UserFields = """
+        SELECT s.КодСотрудника AS Id, s.КодЛица AS PersonId, s.Фамилия AS Surname,
+               s.Имя AS Given, s.Отчество AS Patronymic, s.LastName, s.FirstName, s.MiddleName,
+               s.КодЛицаЗаказчика AS OrganizationId, s.Состояние AS Status, s.Login, s.AccountDisabled,
+               s.DisplayName, s.ЛичнаяПапка AS Folder, s.Язык AS Language, s.Примечания AS Notes,
+               s.GUID, s.Email, s.AccountExpires, s.Изменено AS ChangedAt, s.Изменил AS ChangedById,
+               editor.Сотрудник AS ChangedBy, customer.Кличка AS OrganizationName
+        FROM dbo.Сотрудники s LEFT JOIN dbo.Сотрудники editor ON editor.КодСотрудника=s.Изменил
+        LEFT JOIN dbo.ЛицаЗаказчики customer ON customer.КодЛица=s.КодЛицаЗаказчика
+        WHERE s.КодСотрудника=@Id
+        """;
+
+    // DS_doc находится на сервере справочников. Идентификатор лица получаем на DS_user.
+    internal const string SELECT_UserPassport = """
+        SELECT p.КодТерритории AS CountryId, p.ДатаРождения AS BirthDate, p.ИНН AS TaxId,
+            CASE WHEN EXISTS (SELECT 1 FROM Справочники.dbo.ФорматНомеровРегистрацииЛиц f
+                WHERE f.КодТерритории=p.КодТерритории) THEN 1 ELSE 0 END AS ShowTax,
+            x.КодЛица AS CardId, x.ФамилияРус AS Surname, x.ИмяРус AS Given, x.ОтчествоРус AS Patronymic,
+            x.ФамилияЛат AS LastName, x.ИмяЛат AS FirstName, x.ОтчествоЛат AS MiddleName
+        FROM Справочники.dbo.vwЛица p
+        OUTER APPLY (SELECT TOP 1 * FROM Справочники.dbo.vwКарточкиФизЛиц c
+          WHERE c.КодЛица=p.КодЛица AND CONVERT(date,GETDATE()) >= c.От
+            AND CONVERT(date,GETDATE()) < c.До ORDER BY c.От DESC) x
+        WHERE p.КодЛица=@PersonId
+        """;
+    internal const string SELECT_UserCountry = """
+        SELECT CASE WHEN @Language <> 'ru' AND Caption <> '' THEN Caption ELSE Территория END
+        FROM dbo.Территории WHERE КодТерритории=@Id
+        """;
+    internal const string SELECT_UserTranslit = "SELECT dbo.fn_TransLit(@word)";
+    internal const string SELECT_UserOu = "SELECT [Path] FROM dbo.vwADSI_AllUsers WHERE Login=@Login";
+    internal const string SELECT_UserAccountFeatures = """
+        SELECT OBJECT_ID(N'master.dbo.sp_UserGetStatus') AS StatusProc,
+            COALESCE(OBJECT_ID(N'dbo.sp_UserUnlock'),OBJECT_ID(N'master.dbo.sp_UserUnlock')) AS UnlockProc,
+            OBJECT_ID(N'dbo.vwADSI_AllUsers') AS DirectoryView
+        """;
+    internal const string SP_UserGetStatus = "master.dbo.sp_UserGetStatus";
+    internal const string SP_UserUnlock = "sp_UserUnlock";
+
+    // Имена колонок берутся только из фиксированного списка EmployeeFields.
+    internal const string UPDATE_UserFields = """
+        UPDATE dbo.Сотрудники SET {0}
+        WHERE КодСотрудника=@Id AND {1}
+        SELECT @@ROWCOUNT
+        """;
+
     /// <summary>Подтверждённая процедура синхронизации списков Safe/Blocked.</summary>
     internal const string SP_SlBlSynchronize = "dbo.sp_MailboxesSlBlSynchronize";
 
