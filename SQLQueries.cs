@@ -6,6 +6,145 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>Видимый в DS_person код лица сотрудника для UserRedirector.</summary>
+    public const string SELECT_КодЛицаПоКодуСотрудника = """
+        SELECT p.КодЛица FROM Инвентаризация.dbo.Сотрудники s
+        LEFT JOIN dbo.vwКодыЛиц p ON p.КодЛица=s.КодЛица
+        WHERE s.КодСотрудника=@EmployeeId
+        """;
+
+    /// <summary>F05. Фильтр WorkPlace=-1 не ограничивает тип расположения.</summary>
+    public const string SELECT_EmployeeLocations = """
+        SELECT TOP (@LimitPlusOne) КодРасположения, РасположениеPath1
+        FROM dbo.vwРасположения WHERE Закрыто=0 AND
+        (@Search='' OR РасположениеPath1 LIKE '%'+@Search+'%' OR Расположение LIKE '%'+@Search+'%')
+        ORDER BY L
+        """;
+
+    // Один и тот же снимок для показа предупреждения и атомарной проверки при записи.
+    private const string WorkplaceSnapshot = """
+        DECLARE @state nvarchar(max)
+        SELECT @state=CONVERT(nvarchar(max), (
+          SELECT s.ФИО AS Employee, s.КодОбщегоСотрудника AS GroupId, g.ФИО AS GroupName,
+            w.Изменено AS ChangedAt, w.Изменил AS ChangedBy, a.ФИО AS Editor,
+            t.РабочееМесто AS PlaceType,
+            CASE WHEN EXISTS(SELECT 1 FROM dbo.vwРасположенияОрганизованыРабочиеМеста
+                WHERE КодРасположения=@Target) THEN 1 ELSE 0 END AS Organized,
+            CASE WHEN EXISTS(SELECT 1 FROM dbo.vwРасположенияОрганизованыРабочиеМеста
+                WHERE КодРасположения=@Source)
+              AND NOT EXISTS(SELECT 1 FROM dbo.РабочиеМеста m WITH (HOLDLOCK)
+                JOIN dbo.Сотрудники c WITH (HOLDLOCK) ON c.КодСотрудника=m.КодСотрудника
+                WHERE m.КодРасположения=@Source AND c.КодСотрудника<>@EmployeeId
+                AND c.Состояние=0 AND c.КодЛица IS NOT NULL) THEN 1 ELSE 0 END AS Protected,
+            (SELECT m.КодРасположения AS Id FROM dbo.РабочиеМеста m WITH (HOLDLOCK)
+              WHERE m.КодСотрудника=@EmployeeId ORDER BY m.КодРасположения FOR XML PATH('Place'),TYPE),
+            (SELECT c.КодСотрудника AS Id,c.ФИО AS Name,c.КодЛица AS PersonId
+              FROM dbo.РабочиеМеста m WITH (HOLDLOCK)
+              JOIN dbo.Сотрудники c WITH (HOLDLOCK) ON c.КодСотрудника=m.КодСотрудника
+              WHERE m.КодРасположения=@Target AND c.КодСотрудника<>@EmployeeId AND c.Состояние=0
+              ORDER BY c.Сотрудник,c.КодСотрудника FOR XML PATH('Occupant'),TYPE)
+          FROM dbo.Сотрудники s WITH (HOLDLOCK)
+          LEFT JOIN dbo.Сотрудники g WITH (HOLDLOCK) ON g.КодСотрудника=s.КодОбщегоСотрудника
+          LEFT JOIN dbo.РабочиеМеста w WITH (HOLDLOCK) ON w.КодСотрудника=s.КодСотрудника AND w.КодРасположения=@Source
+          LEFT JOIN dbo.Сотрудники a ON a.КодСотрудника=w.Изменил
+          LEFT JOIN dbo.vwРасположения t ON t.КодРасположения=@Target
+          WHERE s.КодСотрудника=@EmployeeId AND (@Source IS NULL OR w.КодСотрудника IS NOT NULL)
+            AND (@Target IS NULL OR t.Закрыто=0 OR @Source=@Target)
+          FOR XML PATH('State'),TYPE))
+
+        """;
+
+    internal const string SELECT_WorkplaceState = WorkplaceSnapshot + "SELECT @state";
+    internal const string UPDATE_WorkplaceState = """
+        SET XACT_ABORT ON
+        BEGIN TRY
+        BEGIN TRANSACTION
+
+        """ + WorkplaceSnapshot + """
+        IF @state IS NULL OR @state=N'' OR CONVERT(varbinary(max),@state)<>CONVERT(varbinary(max),@Expected)
+          OR NOT EXISTS(SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@ActorId AND SID=SUSER_SID() AND SUSER_SNAME()=@Login)
+        BEGIN ROLLBACK TRANSACTION SELECT 0 RETURN END
+        DECLARE @changed int
+        IF @Source IS NULL
+          INSERT dbo.РабочиеМеста(КодСотрудника,КодРасположения) VALUES(@EmployeeId,@Target)
+        ELSE IF @Target IS NULL OR EXISTS(SELECT 1 FROM dbo.РабочиеМеста WHERE КодСотрудника=@EmployeeId AND КодРасположения=@Target)
+          DELETE dbo.РабочиеМеста WHERE КодСотрудника=@EmployeeId AND КодРасположения=@Source
+        ELSE
+          UPDATE dbo.РабочиеМеста SET КодРасположения=@Target WHERE КодСотрудника=@EmployeeId AND КодРасположения=@Source
+        SET @changed=@@ROWCOUNT
+        IF @changed=1 COMMIT TRANSACTION ELSE ROLLBACK TRANSACTION
+        SELECT @changed
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT>0 ROLLBACK TRANSACTION
+          DECLARE @error nvarchar(2048)
+          SET @error=ERROR_MESSAGE()
+          RAISERROR(N'%s',16,1,@error)
+        END CATCH
+        """;
+
+    // F04. При редактировании владельца определяет сама запись замещения.
+    internal const string SELECT_EmployeeReplacement = """
+        SELECT ISNULL(r.КодЗамещенияСотрудников, 0) AS Id, s.КодСотрудника AS EmployeeId,
+               s.Сотрудник AS EmployeeName, s.КодЛица AS PersonId,
+               r.От AS StartDate, r.До AS ReturnDate, r.КодСотрудникаЗамещающего AS DeputyId,
+               r.КодДокумента AS DocumentId, r.Примечания AS Notes, r.Изменено AS ChangedAt,
+               r.Изменил AS ChangedBy, editor.Сотрудник AS Editor
+        FROM dbo.Сотрудники s
+        LEFT JOIN dbo.ЗамещенияСотрудников r ON r.КодСотрудникаЗамещаемого=s.КодСотрудника
+            AND r.КодЗамещенияСотрудников=@Id
+        LEFT JOIN dbo.Сотрудники editor ON editor.КодСотрудника=r.Изменил
+        WHERE (@Id=0 AND s.КодСотрудника=@EmployeeId)
+           OR (@Id>0 AND r.КодЗамещенияСотрудников=@Id AND (@EmployeeId IS NULL OR @EmployeeId=s.КодСотрудника))
+        """;
+
+    /// <summary>Работающие сотрудники для выбора исполняющего обязанности.</summary>
+    public const string SELECT_ActiveDeputies = """
+        SELECT TOP (@LimitPlusOne) КодСотрудника, Сотрудник, Employee, Состояние
+        FROM dbo.Сотрудники
+        WHERE Состояние=0 AND (@Search='' OR Сотрудник LIKE '%'+@Search+'%' OR Employee LIKE '%'+@Search+'%')
+        ORDER BY Сотрудник, КодСотрудника
+        """;
+
+    internal const string SELECT_ReplacementDocument = """
+        SELECT 1 FROM dbo.vwДокументы d WHERE d.КодДокумента=@DocumentId
+          AND (@PersonId IS NULL OR EXISTS (SELECT 1 FROM dbo.vwЛицаДокументов p
+                WHERE p.КодДокумента=d.КодДокумента AND p.КодЛица=@PersonId))
+        """;
+
+    // Подчинённость, сроки и пересечения дополнительно проверяет штатный триггер.
+    private const string ReplacementGuard = """
+        IF NOT EXISTS (SELECT 1 FROM dbo.Сотрудники WHERE SID=SUSER_SID()
+           AND КодСотрудника=@ActorId AND SUSER_SNAME()=@Login)
+        BEGIN RAISERROR(N'Не удалось подтвердить сотрудника.',16,1) RETURN END
+        IF NOT EXISTS (SELECT 1 FROM dbo.Сотрудники s INNER JOIN dbo.fn_Подчинённые() p
+          ON p.КодСотрудника IN (s.КодСотрудника,s.КодНепосредственногоРуководителя)
+          WHERE s.КодСотрудника=@EmployeeId AND ISNULL(s.КодЛица,0)=ISNULL(@PersonId,0))
+        BEGIN RAISERROR(N'Замещаемый сотрудник Вам не подчинён.',16,1) RETURN END
+
+        """;
+    private const string DeputyGuard = """
+        IF NOT EXISTS (SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@DeputyId AND Состояние=0)
+        BEGIN RAISERROR(N'Исполняющий обязанности не работает.',16,1) RETURN END
+
+        """;
+    private const string ReplacementKey = """
+        WHERE КодЗамещенияСотрудников=@Id AND КодСотрудникаЗамещаемого=@EmployeeId AND Изменено=@ChangedAt
+        SELECT @@ROWCOUNT
+        """;
+    internal const string INSERT_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
+        INSERT dbo.ЗамещенияСотрудников
+            (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
+        VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
+        SELECT @@ROWCOUNT
+        """;
+    internal const string UPDATE_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
+        UPDATE dbo.ЗамещенияСотрудников SET От=@StartDate, До=@ReturnDate,
+            КодСотрудникаЗамещающего=@DeputyId, КодДокумента=@DocumentId, Примечания=@Notes
+
+        """ + ReplacementKey;
+    internal const string DELETE_EmployeeReplacement = ReplacementGuard + "DELETE FROM dbo.ЗамещенияСотрудников " + ReplacementKey;
+
     // F07. Полномочия окна V4 и отдельные ограничения действующих процедур записи.
     internal const string SELECT_EmployeePhotoAccess = """
         SELECT s.КодСотрудника AS Id, s.Сотрудник AS Name,
