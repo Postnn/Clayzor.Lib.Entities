@@ -6,6 +6,72 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // F07. Полномочия окна V4 и отдельные ограничения действующих процедур записи.
+    internal const string SELECT_EmployeePhotoAccess = """
+        SELECT s.КодСотрудника AS Id, s.Сотрудник AS Name,
+               CASE WHEN EXISTS (SELECT 1 FROM dbo.fn_ТекущиеРоли() r WHERE r.КодРоли IN (31,32,43)
+                   AND (r.КодЛица=0 OR r.КодЛица IN (SELECT КодЛица FROM dbo.fn_КомпанииСотрудника(s.КодСотрудника))))
+                   THEN 1 ELSE 0 END AS CanAdd,
+               CASE WHEN s.КодЛица IS NULL AND s.Состояние=0 THEN 1 ELSE 0 END AS IsGroup,
+               permissions.OriginalAllowed, permissions.MiniAllowed,
+               t.Изменено AS MiniChangedAt, t.Изменил AS MiniChangedBy, editor.ФИО AS MiniEditor
+        FROM dbo.Сотрудники s
+        LEFT JOIN dbo.ThumbnailPhotos t ON t.КодСотрудника=s.КодСотрудника
+        LEFT JOIN dbo.Сотрудники editor ON editor.КодСотрудника=t.Изменил
+        OUTER APPLY (
+            SELECT MAX(CASE WHEN r.КодРоли IN (31,32) THEN 1 ELSE 0 END) AS OriginalAllowed,
+                   MAX(CASE WHEN r.КодРоли IN (31,32,43) THEN 1 ELSE 0 END) AS MiniAllowed
+            FROM dbo.fn_ТекущиеРоли() r
+            WHERE r.КодЛица IN (0,s.КодЛицаЗаказчика) OR r.КодЛица IN
+                (SELECT КодЛица FROM dbo.Должности WHERE КодСотрудника=s.КодСотрудника)
+        ) permissions
+        WHERE s.КодСотрудника=@Id
+        """;
+
+    internal const string SELECT_EmployeePhotoList = """
+        SELECT p.КодФотографииСотрудника AS Id, p.ДатаФотографирования AS Taken,
+               p.Изменено AS ChangedAt, p.Изменил AS ChangedBy, e.Сотрудник AS Editor
+        FROM dbo.ФотографииСотрудников p LEFT JOIN dbo.Сотрудники e ON e.КодСотрудника=p.Изменил
+        WHERE p.КодСотрудника=@Id ORDER BY p.КодФотографииСотрудника DESC
+        """;
+
+    internal const string SELECT_EmployeesWithPhotos = """
+        SELECT s.КодСотрудника AS Id, s.Сотрудник AS Name, s.КодЛицаЗаказчика AS CompanyId,
+               l.Кличка AS Company, t.Изменено AS MiniChangedAt, t.Изменил AS MiniChangedBy,
+               editor.Сотрудник AS MiniEditor
+        FROM dbo.Сотрудники s
+        LEFT JOIN dbo.ThumbnailPhotos t ON t.КодСотрудника=s.КодСотрудника
+        LEFT JOIN dbo.Сотрудники editor ON editor.КодСотрудника=t.Изменил
+        LEFT JOIN dbo.ЛицаЗаказчики l ON l.КодЛица=s.КодЛицаЗаказчика
+        WHERE s.Состояние<3 AND EXISTS(
+            SELECT 1 FROM dbo.ФотографииСотрудников p WHERE p.КодСотрудника=s.КодСотрудника)
+        ORDER BY s.Сотрудник, s.КодСотрудника
+        """;
+
+    internal const string SP_EmployeePhotoInsert = "dbo.sp_ФотографииСотрудников_Ins";
+    internal const string SP_EmployeeThumbnailUpsert = "dbo.sp_ThumbnailPhotos_InsUpd";
+
+    // C01. По коду сотрудника выбирается последний оригинал, по коду фото — только его владелец.
+    internal const string SELECT_EmployeePhoto = """
+        DECLARE @Owner int
+        SET @Owner = @EmployeeId
+        IF @Owner IS NULL
+            SELECT @Owner=КодСотрудника FROM dbo.ФотографииСотрудников WHERE КодФотографииСотрудника=@PhotoId
+        SELECT s.КодСотрудника AS EmployeeId,
+               CASE WHEN s.КодЛица IS NULL AND s.Состояние=0 THEN 1 ELSE 0 END AS IsGroup,
+               CASE WHEN @Mini=1 THEN t.Изменено ELSE f.Изменено END AS Modified,
+               CASE WHEN @Mini=1 THEN CONVERT(varbinary(max),t.Фотография)
+                    ELSE CONVERT(varbinary(max),f.Фотография) END AS Bytes
+        FROM dbo.Сотрудники s
+        OUTER APPLY (SELECT TOP 1 p.Фотография,p.Изменено,p.КодФотографииСотрудника
+                     FROM dbo.ФотографииСотрудников p WHERE p.КодСотрудника=s.КодСотрудника
+                     AND (@PhotoId IS NULL OR p.КодФотографииСотрудника=@PhotoId)
+                     ORDER BY p.КодФотографииСотрудника DESC) f
+        LEFT JOIN dbo.ThumbnailPhotos t ON t.КодСотрудника=s.КодСотрудника AND @Mini=1
+        WHERE s.КодСотрудника=@Owner
+          AND (@PhotoId IS NULL OR f.КодФотографииСотрудника=@PhotoId)
+        """;
+
     // F03. Основная запись и оператор последнего изменения.
     internal const string SELECT_UserFields = """
         SELECT s.КодСотрудника AS Id, s.КодЛица AS PersonId, s.Фамилия AS Surname,
