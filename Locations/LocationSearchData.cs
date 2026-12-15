@@ -59,11 +59,12 @@ public static class LocationSearchData
 
     /// <summary>Загружает страницу розеток.</summary>
     public static Task<LocationGridPage<LocationSocketRow>> ReadSocketsAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
-        ReadPageAsync<LocationSocketRow>(db, SQLQueries.SELECT_LocationSockets, id, orderBy, page, size, ct);
+        ReadPageAsync<LocationSocketRow>(db, SQLQueries.SELECT_LocationSockets, id, orderBy, page, size, null, null, ct);
 
     /// <summary>Загружает страницу локальной сети.</summary>
-    public static Task<LocationGridPage<LocationNetworkRow>> ReadNetworkAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
-        ReadPageAsync<LocationNetworkRow>(db, SQLQueries.SELECT_LocationNetwork, id, orderBy, page, size, ct);
+    public static Task<LocationGridPage<LocationNetworkRow>> ReadNetworkAsync(
+        DbManager db, int id, string orderBy, int page, int size, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadPageAsync<LocationNetworkRow>(db, SQLQueries.SELECT_LocationNetwork, id, orderBy, page, size, whereClause, parameters, ct);
 
     /// <summary>Загружает ссылки подключённого оборудования одним запросом для всей локальной сети.</summary>
     public static Task<IEnumerable<LocationConnectedEquipmentRow>> ReadConnectedEquipmentAsync(
@@ -72,38 +73,81 @@ public static class LocationSearchData
             new { LocationId = id }, ct);
 
     /// <summary>Загружает страницу сотрудников.</summary>
-    public static Task<LocationGridPage<LocationEmployeeRow>> ReadEmployeesAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
-        ReadPageAsync<LocationEmployeeRow>(db, SQLQueries.SELECT_LocationEmployees, id, orderBy, page, size, ct);
+    public static Task<LocationGridPage<LocationEmployeeRow>> ReadEmployeesAsync(
+        DbManager db, int id, string orderBy, int page, int size, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadPageAsync<LocationEmployeeRow>(db, SQLQueries.SELECT_LocationEmployees, id, orderBy, page, size, whereClause, parameters, ct);
 
     /// <summary>Загружает страницу оборудования.</summary>
-    public static Task<LocationGridPage<LocationEquipmentRow>> ReadEquipmentAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
-        ReadPageAsync<LocationEquipmentRow>(db, SQLQueries.SELECT_LocationEquipment, id, orderBy, page, size, ct);
+    public static Task<LocationGridPage<LocationEquipmentRow>> ReadEquipmentAsync(
+        DbManager db, int id, string orderBy, int page, int size, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadPageAsync<LocationEquipmentRow>(db, SQLQueries.SELECT_LocationEquipment, id, orderBy, page, size, whereClause, parameters, ct);
 
     /// <summary>Загружает страницу расположений лиц с legacy permission fallback.</summary>
     public static Task<LocationGridPage<LocationPersonRow>> ReadPersonsAsync(DbManager db, int id, string orderBy, int page, int size, CancellationToken ct) =>
-        ReadPageAsync<LocationPersonRow>(db, SQLQueries.SELECT_LocationPersons, id, orderBy, page, size, ct);
+        ReadPageAsync<LocationPersonRow>(db, SQLQueries.SELECT_LocationPersons, id, orderBy, page, size, null, null, ct);
+
+    /// <summary>Читает уникальные значения колонки локальной сети для фильтра по значению.</summary>
+    public static Task<IReadOnlyList<object?>> ReadNetworkDistinctValuesAsync(
+        DbManager db, int id, string column, int take, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadDistinctValuesAsync(db, SQLQueries.SELECT_LocationNetwork, id, column, take, whereClause, parameters, ct);
+
+    /// <summary>Читает уникальные значения колонки сотрудников для фильтра по значению.</summary>
+    public static Task<IReadOnlyList<object?>> ReadEmployeeDistinctValuesAsync(
+        DbManager db, int id, string column, int take, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadDistinctValuesAsync(db, SQLQueries.SELECT_LocationEmployees, id, column, take, whereClause, parameters, ct);
+
+    /// <summary>Читает уникальные значения колонки оборудования для фильтра по значению.</summary>
+    public static Task<IReadOnlyList<object?>> ReadEquipmentDistinctValuesAsync(
+        DbManager db, int id, string column, int take, string? whereClause, DynamicParameters? parameters, CancellationToken ct) =>
+        ReadDistinctValuesAsync(db, SQLQueries.SELECT_LocationEquipment, id, column, take, whereClause, parameters, ct);
 
     /// <summary>Строит SQL Server 2008 R2 страницу над подтверждённым источником.</summary>
-    public static string BuildPageSql(string sourceSql, string orderBy)
+    public static string BuildPageSql(string sourceSql, string orderBy, string? whereClause = null)
     {
         var source = sourceSql.Trim().TrimEnd(';');
+        var where = string.IsNullOrWhiteSpace(whereClause) ? "" : $"WHERE {whereClause}";
         return $"""
         SELECT * FROM (
             SELECT _src.*, ROW_NUMBER() OVER (ORDER BY {orderBy}) AS _rn
             FROM ({source}) _src
+            {where}
         ) _p WHERE _rn BETWEEN @__start AND @__end;
         """;
     }
 
     private static async Task<LocationGridPage<T>> ReadPageAsync<T>(
-        DbManager db, string sourceSql, int id, string orderBy, int page, int size, CancellationToken ct)
+        DbManager db, string sourceSql, int id, string orderBy, int page, int size,
+        string? whereClause, DynamicParameters? parameters, CancellationToken ct)
     {
-        var parameters = new DynamicParameters();
+        parameters ??= new DynamicParameters();
         parameters.Add("LocationId", id);
         parameters.Add("__start", (page - 1) * size + 1);
         parameters.Add("__end", page * size);
-        var total = await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationGridCount(sourceSql.Trim().TrimEnd(';')), parameters, ct);
-        var rows = await db.QueryRequiredAsync<T>(BuildPageSql(sourceSql, orderBy), parameters, ct);
+        var total = await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationGridCount(sourceSql.Trim().TrimEnd(';'), whereClause), parameters, ct);
+        var rows = await db.QueryRequiredAsync<T>(BuildPageSql(sourceSql, orderBy, whereClause), parameters, ct);
         return new(rows.AsList(), total.First());
     }
+
+    private static async Task<IReadOnlyList<object?>> ReadDistinctValuesAsync(
+        DbManager db, string sourceSql, int id, string column, int take,
+        string? whereClause, DynamicParameters? parameters, CancellationToken ct)
+    {
+        if (!AllowedDistinctColumns.Contains(column))
+            throw new ArgumentException("Недопустимая колонка фильтра по значению.", nameof(column));
+        parameters ??= new DynamicParameters();
+        parameters.Add("LocationId", id);
+        var rows = await db.QueryRequiredAsync<dynamic>(
+            SQLQueries.SELECT_LocationDistinctValues(sourceSql, column, whereClause, take), parameters, ct);
+        return rows.Select(row =>
+        {
+            var value = ((IDictionary<string, object>)row)["Value"];
+            return column == "IsIt" ? Convert.ToBoolean(value, CultureInfo.InvariantCulture) : value;
+        }).ToList();
+    }
+
+    private static readonly HashSet<string> AllowedDistinctColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Employee", "State", "DefaultPrinter", "Equipment", "NetworkName", "LocationNotes", "IsIt",
+        "Stack", "Port", "SocketName", "Connected", "Notes", "ChangedByName", "ChangedAt",
+    };
 }

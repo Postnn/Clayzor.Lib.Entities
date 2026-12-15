@@ -6,6 +6,49 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    internal const string SELECT_ResourcePreferences = """
+        SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
+        FROM dbo.НастройкиПараметры p
+        LEFT JOIN dbo.vwНастройки s ON s.Параметр=p.Параметр
+          AND s.КодНастройкиКлиента IN (0,@Clid) AND s.КодНастройкиОбщей=0
+        WHERE p.Параметр IN ('ResourceHowSearch','ResourceOrgList','ResourceOrgCriteria')
+        ORDER BY s.КодНастройкиКлиента
+        """;
+
+    /// <summary>Базовые поля NestedSet. Загрузка с ограничениями выполняется через источник данных.</summary>
+    public const string SELECT_ResourceTree = """
+        SELECT КодРесурса AS Id, РесурсРус AS Name, РесурсЛат AS LatinName, Parent, L, R
+        FROM dbo.Ресурсы
+        """;
+
+    // Читаем дерево в одном запросе. Слова и лица должны относиться к одной и той же записи.
+    internal static string SELECT_ResourceMatches(string? treePredicate) => $"""
+        DECLARE @tokens xml = CONVERT(xml, @Words);
+        DECLARE @terms TABLE (Word nvarchar(500) NOT NULL);
+        INSERT INTO @terms
+        SELECT Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+            Инвентаризация.dbo.fn_SplitWords(x.n.value('(text())[1]', 'nvarchar(500)'))))
+        FROM @tokens.nodes('/w') x(n);
+        IF EXISTS(SELECT 1 FROM @terms WHERE LEN(Word)=0)
+        BEGIN RAISERROR(N'Не удалось распознать поисковое выражение.',16,1) RETURN END
+        SELECT r.КодРесурса AS Id, r.РесурсРус AS Name, r.РесурсЛат AS LatinName, r.Parent,
+               r.L AS [Left], r.R AS [Right],
+               CAST(CASE WHEN ({treePredicate ?? "1=1"}) AND (r.КодРесурса=@Number OR NOT EXISTS (
+                 SELECT 1 FROM @terms t WHERE CHARINDEX(
+                   CASE WHEN @Contains=1 THEN t.Word ELSE N' '+t.Word END, N' '+r.РесурсRL)=0
+               )) THEN 1 ELSE 0 END AS bit) AS TextMatch,
+               CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.Валюты v WHERE v.КодВалюты=r.КодРесурса)
+                   THEN 1 ELSE 0 END AS bit) AS Currency,
+               links.TotalLinks, links.MatchingLinks
+        FROM dbo.Ресурсы r
+        CROSS APPLY (
+           SELECT COUNT(*) AS TotalLinks,
+             COUNT(DISTINCT CASE WHEN p.КодЛица IN @Persons THEN p.КодЛица END) AS MatchingLinks
+           FROM dbo.РесурсыЛица p WHERE p.КодРесурса=r.КодРесурса
+        ) links
+        ORDER BY r.L
+        """;
+
     /// <summary>Видимый в DS_person код лица сотрудника для UserRedirector.</summary>
     public const string SELECT_КодЛицаПоКодуСотрудника = """
         SELECT p.КодЛица FROM Инвентаризация.dbo.Сотрудники s
@@ -5032,7 +5075,16 @@ ELSE
         """;
 
     /// <summary>Число строк связанного списка.</summary>
-    internal static string SELECT_LocationGridCount(string sourceSql) => $"SELECT COUNT(*) FROM ({sourceSql}) _src;";
+    internal static string SELECT_LocationGridCount(string sourceSql, string? whereClause = null) =>
+        $"SELECT COUNT(*) FROM ({sourceSql}) _src{(string.IsNullOrWhiteSpace(whereClause) ? "" : $" WHERE {whereClause}")};";
+
+    /// <summary>Уникальные значения колонки связанного списка для фильтра по значению.</summary>
+    internal static string SELECT_LocationDistinctValues(string sourceSql, string column, string? whereClause, int take) => $"""
+        SELECT DISTINCT TOP ({take}) _src.[{column}] AS Value
+        FROM ({sourceSql.Trim().TrimEnd(';')}) _src
+        {(string.IsNullOrWhiteSpace(whereClause) ? "" : $"WHERE {whereClause}")}
+        ORDER BY _src.[{column}];
+        """;
 
     /// <summary>Доступность изменения расположений для UI; окончательную проверку выполняют триггеры.</summary>
     internal const string SELECT_LocationWriteAccess = """
