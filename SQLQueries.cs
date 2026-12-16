@@ -44,6 +44,22 @@ public static class SQLQueries
         WHERE p.КодЛица = @PersonId
         """;
 
+    /// <summary>Личные настройки Persons на DS_user с приоритетом значения CLID.</summary>
+    public const string SELECT_PersonPreferences = """
+        SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
+        FROM dbo.НастройкиПараметры p
+        LEFT JOIN dbo.vwНастройки s ON s.Параметр=p.Параметр
+          AND s.КодНастройкиКлиента IN (0,@Clid) AND s.КодНастройкиОбщей=0
+        WHERE p.Параметр IN ('PersonDSectionsJ','PersonDSectionsN','PersonChange','PersonDateOld','PersonPageSize')
+        ORDER BY p.Параметр, s.КодНастройкиКлиента
+        """;
+
+    /// <summary>Одно разрешённое значение настройки; upsert и автор вычисляются в БД.</summary>
+    public const string INSERT_PersonPreference = """
+        INSERT dbo.vwНастройки (КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение)
+        VALUES (@Clid,0,@Name,@Value)
+        """;
+
     internal const string SELECT_ResourcePreferences = """
         SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
         FROM dbo.НастройкиПараметры p
