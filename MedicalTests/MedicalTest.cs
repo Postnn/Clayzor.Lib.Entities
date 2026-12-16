@@ -140,6 +140,7 @@ public static class DapperColumnMapper
         RegisterColumnMap<Inventory.LocalNetworkPort>();
         RegisterColumnMap<Inventory.LocalNetworkNeighborPort>();
         RegisterColumnMap<Inventory.NetSocketLookup>();
+        RegisterColumnMap<Persons.PersonSaveIssue>();
         _initialized = true;
     }
 

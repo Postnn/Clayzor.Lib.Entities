@@ -30,6 +30,11 @@ public static class SQLQueries
         JOIN @list.nodes('/p') x(n) ON p.КодЛица=x.n.value('@id','int')
         """;
 
+    /// <summary>Актуальный уровень доступа к лицу на DS_person. Параметр: PersonId.</summary>
+    public const string SELECT_PersonAccessLevel = """
+        SELECT dbo.fn_Лица_УровеньДоступа(@PersonId) AS AccessLevel -- 0–4, см. PersonAccessLevel
+        """;
+
     internal const string SELECT_ResourcePreferences = """
         SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
         FROM dbo.НастройкиПараметры p
