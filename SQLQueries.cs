@@ -35,6 +35,15 @@ public static class SQLQueries
         SELECT dbo.fn_Лица_УровеньДоступа(@PersonId) AS AccessLevel -- 0–4, см. PersonAccessLevel
         """;
 
+    /// <summary>Уровень и проверенность лица на DS_person без полей досье. Параметр: PersonId.</summary>
+    public const string SELECT_PersonAccessSnapshot = """
+        SELECT p.КодЛица AS PersonId, -- идентификатор лица
+               p.Проверено AS Verified, -- актуальная проверенность для выбора порога
+               dbo.fn_Лица_УровеньДоступа(p.КодЛица) AS AccessLevel -- 0–4, см. PersonAccessLevel
+        FROM dbo.vwЛица p
+        WHERE p.КодЛица = @PersonId
+        """;
+
     internal const string SELECT_ResourcePreferences = """
         SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
         FROM dbo.НастройкиПараметры p
