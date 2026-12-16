@@ -6,6 +6,30 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // Область меню V3 на DS_person. Сотрудник уже определён на DS_user.
+    internal const string SELECT_ResourceMenuAccess = """
+        SELECT TOP (1) 1 FROM dbo.ПраваРесурсы p
+        JOIN dbo.Ресурсы a ON p.КодРесурса=a.КодРесурса
+        JOIN dbo.Ресурсы r ON a.L<=r.L AND a.R>=r.R
+        WHERE r.КодРесурса=@Id AND p.КодСотрудника=@Actor
+        """;
+
+    // Если ресурс исчез, результат отсутствует. Отсутствие права записи возвращает 0.
+    internal const string SELECT_ResourceEditAccess = """
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование e
+                     WHERE e.КодРесурса=r.КодРесурса) THEN 1 ELSE 0 END
+        FROM dbo.Ресурсы r WHERE r.КодРесурса=@Id
+        """;
+
+    internal const string SP_ResourceRights = "dbo.sp_СотрудникиРесурсы";
+
+    /// <summary>Видимые лица по набору кодов на DS_person, без запроса на каждую строку.</summary>
+    public const string SELECT_PersonLookupSet = """
+        DECLARE @list xml=CONVERT(xml,@Ids);
+        SELECT p.КодЛица, p.Кличка FROM dbo.vwЛица p
+        JOIN @list.nodes('/p') x(n) ON p.КодЛица=x.n.value('@id','int')
+        """;
+
     internal const string SELECT_ResourcePreferences = """
         SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
         FROM dbo.НастройкиПараметры p
@@ -34,9 +58,15 @@ public static class SQLQueries
               OR @destL BETWEEN @l AND @r OR (@Reorder=1 AND (@parent IS NULL OR @parent<>@old))
             BEGIN ROLLBACK TRANSACTION; SELECT 0; RETURN; END;
             IF @Reorder=0 SET @parent=@Target;
-            IF NOT EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники
-                 WHERE КодСотрудника=@Actor AND SID=SUSER_SID() AND SUSER_SNAME()=@Login)
-              OR NOT EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Id)
+            -- Проверяем прямые и наследуемые права сотрудника формы на обе ветви.
+            IF EXISTS (
+                SELECT 1 FROM dbo.Ресурсы r
+                WHERE r.КодРесурса IN (@Id, @parent) AND NOT EXISTS (
+                    SELECT 1 FROM dbo.ПраваРесурсы p WITH (HOLDLOCK)
+                    JOIN dbo.Ресурсы a ON a.КодРесурса=p.КодРесурса
+                    WHERE p.КодСотрудника=@Actor AND a.L<=r.L AND a.R>=r.R))
+            BEGIN ROLLBACK TRANSACTION; SELECT -1; RETURN; END;
+            IF NOT EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Id)
               OR NOT EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@parent)
             BEGIN ROLLBACK TRANSACTION; SELECT -1; RETURN; END;
             IF @Reorder=1
@@ -100,9 +130,18 @@ public static class SQLQueries
 
     // Не читаем соседние уровни. У ограниченной области показываем только верхние из заданных корней.
     internal static readonly string SELECT_ResourceLevel = ResourceArea + $"""
-        SELECT {ResourceProjection}, CAST(CASE WHEN {ResourcePersonPredicate} THEN 1 ELSE 0 END AS bit) AS TextMatch
+        SELECT r.КодРесурса AS Id, r.РесурсРус AS Name, r.Parent, r.L AS [Left], r.R AS [Right],
+               CAST(CASE WHEN (@Enabled=0 AND r.R>r.L+1) OR child.Found=1 THEN 1 ELSE 0 END AS bit) AS HasChildren,
+               own.TextMatch
         FROM dbo.Ресурсы r
-        WHERE {ResourceScopePredicate} AND
+        CROSS APPLY (SELECT CAST(CASE WHEN {ResourcePersonPredicate} THEN 1 ELSE 0 END AS bit) AS TextMatch) own
+        OUTER APPLY (
+            SELECT TOP (1) 1 AS Found FROM dbo.Ресурсы d
+            WHERE @Enabled=1 AND d.L>r.L AND d.R<r.R
+              AND {ResourceScopePredicate.Replace("r.", "d.")}
+              AND {ResourcePersonPredicate.Replace("r.", "d.")}
+        ) child
+        WHERE {ResourceScopePredicate} AND (own.TextMatch=1 OR child.Found=1) AND
           ((@ParentId IS NOT NULL AND r.Parent=@ParentId)
            OR (@ParentId IS NULL AND @RootCount=0 AND r.Parent IS NULL)
            OR (@ParentId IS NULL AND @RootCount>0 AND EXISTS (SELECT 1 FROM @branches a WHERE a.Id=r.КодРесурса)
@@ -117,16 +156,19 @@ public static class SQLQueries
         FROM dbo.Ресурсы r WHERE r.КодРесурса=@Choice AND {ResourceScopePredicate} AND {ResourcePersonPredicate}
         """;
 
+    // Только функции Инвентаризации, поэтому этот запрос выполняется на DS_user.
+    internal const string SELECT_ResourceWords = """
+        DECLARE @tokens xml = CONVERT(xml, @Words);
+        SELECT dbo.fn_ReplaceRusLat(dbo.fn_ReplaceKeySymbols(
+            dbo.fn_SplitWords(x.n.value('(text())[1]', 'nvarchar(500)')))) AS Word
+        FROM @tokens.nodes('/w') x(n)
+        """;
+
     // Условия панели сгенерированы ClayTree. До получения путей отбираем не более 100 совпадений.
     internal static string SELECT_ResourceMatches(string? treePredicate) => ResourceArea + $"""
         DECLARE @tokens xml = CONVERT(xml, @Words);
         DECLARE @terms TABLE (Word nvarchar(500) NOT NULL);
-        INSERT INTO @terms
-        SELECT Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(
-            Инвентаризация.dbo.fn_SplitWords(x.n.value('(text())[1]', 'nvarchar(500)'))))
-        FROM @tokens.nodes('/w') x(n);
-        IF EXISTS(SELECT 1 FROM @terms WHERE LEN(Word)=0)
-        BEGIN RAISERROR(N'Не удалось распознать поисковое выражение.',16,1) RETURN END;
+        INSERT INTO @terms SELECT x.n.value('(text())[1]', 'nvarchar(500)') FROM @tokens.nodes('/w') x(n);
         DECLARE @found TABLE (Code int PRIMARY KEY, Total int);
         INSERT INTO @found
         SELECT TOP (@Limit) r.КодРесурса, COUNT(*) OVER()

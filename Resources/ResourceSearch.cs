@@ -169,13 +169,19 @@ public static class ResourceSearch
     }
 
     /// <summary>Считает в БД, передаёт не более ста совпадений и только необходимые пути.</summary>
-    public static async Task<ResourceResult> ReadAsync(DbManager resources, ResourceQuery query, CancellationToken ct,
+    public static async Task<ResourceResult> ReadAsync(DbManager resources, DbManager users, ResourceQuery query, CancellationToken ct,
         Func<DynamicParameters, string?>? buildTreeFilter = null, int limit = 100)
     {
         var words = query.Words();
         var parameters = Area(query);
         parameters.Add("QuickText", query.Text);
-        parameters.Add("Words", Xml(words));
+        var normalized = words.Length == 0 ? Array.Empty<string>() :
+            (await users.QueryRequiredAsync<string>(SQLQueries.SELECT_ResourceWords,
+                new { Words = Xml(words) }, ct)).ToArray();
+        if (normalized.Length != words.Length || normalized.Any(string.IsNullOrWhiteSpace))
+            throw new FormatException("Не удалось распознать поисковое выражение.");
+        ct.ThrowIfCancellationRequested();
+        parameters.Add("Words", Xml(normalized));
         parameters.Add("Number", ResourceQuery.Number(words));
         parameters.Add("Limit", Math.Clamp(limit, 1, 100));
         parameters.Add("Currency", query.Scope.Currency);
@@ -194,10 +200,10 @@ public static class ResourceSearch
     }
 
     /// <summary>Переподчинение или перестановка после подтверждения штатным диалогом ClayTree.</summary>
-    public static async Task<string?> MoveAsync(DbManager db, int actor, string? login, ResourceNode source,
+    public static async Task<string?> MoveAsync(DbManager db, int actor, ResourceNode source,
         ResourceNode target, bool reorder, CancellationToken token)
     {
-        if (actor <= 0 || string.IsNullOrWhiteSpace(login)) return "Не удалось подтвердить сотрудника.";
+        if (actor <= 0) return "Не удалось подтвердить сотрудника.";
         if (source.Parent is not > 0) return "Корневой ресурс нельзя переместить.";
         if (source.Id == target.Id || target.Left >= source.Left && target.Left <= source.Right)
             return "Нельзя переместить ресурс в собственную ветку.";
@@ -205,7 +211,7 @@ public static class ResourceSearch
         token.ThrowIfCancellationRequested();
         var status = await db.ExecuteWriteScalarAsync<int>(SQLQueries.UPDATE_ResourcePosition, new
         {
-            source.Id, Actor = actor, Login = login, OldParent = source.Parent,
+            source.Id, Actor = actor, OldParent = source.Parent,
             ExpectedLeft = source.Left, ExpectedRight = source.Right, Target = target.Id,
             TargetLeft = target.Left, TargetRight = target.Right, Reorder = reorder
         });
