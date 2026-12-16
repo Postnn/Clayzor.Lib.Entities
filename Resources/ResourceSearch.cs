@@ -6,7 +6,7 @@ using System.Xml.Linq;
 namespace Clayzor.Lib.Entities.Resources;
 
 /// <summary>Строка дерева и результат проверки условий для собственного кода ресурса.</summary>
-public sealed class ResourceNode
+public sealed partial class ResourceNode
 {
     /// <summary>Код ресурса.</summary>
     public int Id { get; init; }

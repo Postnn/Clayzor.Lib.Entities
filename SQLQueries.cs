@@ -153,6 +153,248 @@ public static class SQLQueries
                WHERE o.КодРесурса=r.КодРесурса)>=CASE WHEN @MatchAll=1 THEN @PersonCount ELSE 1 END))
         """;
 
+    internal const string SELECT_ResourceExportKind = """
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.Ресурсы root
+          WHERE root.КодРесурса=1 AND r.L>root.L AND r.R<root.R) THEN 4 ELSE 7 END
+        FROM dbo.Ресурсы r WHERE r.КодРесурса=@Id
+        """;
+
+    internal const string SELECT_ResourceEmployees = """
+        SELECT TOP (@Limit) КодСотрудника AS Id, Сотрудник AS Name FROM dbo.Сотрудники
+        WHERE Login<>'' AND AccountDisabled IS NOT NULL AND
+          ((@Id IS NOT NULL AND КодСотрудника=@Id) OR (@Id IS NULL AND Сотрудник LIKE N'%'+@Text+N'%'))
+        ORDER BY Сотрудник,КодСотрудника
+        """;
+
+    internal const string SELECT_ResourceGrantSnapshot = """
+        SELECT p.КодСотрудника EmployeeId, p.КодРесурса ResourceId, CAST(p.МожетДаватьПрава AS bit) Admin
+        FROM dbo.ПраваРесурсы p JOIN dbo.Ресурсы a ON a.КодРесурса=p.КодРесурса
+        JOIN dbo.Ресурсы r ON a.L<=r.L AND a.R>=r.R WHERE r.КодРесурса=@Id
+        """;
+
+    internal const string SELECT_ResourceExcise = """
+        SELECT КодВидаПодакцизногоТовара Id,
+            CONVERT(nvarchar(16),КодВидаПодакцизногоТовара)+N' '+ВидПодакцизногоТовара Name
+        FROM dbo.ВидыПодакцизныхТоваров
+        ORDER BY CASE WHEN КодВидаПодакцизногоТовара>=600 THEN 0 ELSE 1 END, КодВидаПодакцизногоТовара
+        """;
+
+    internal const string SELECT_ResourceUnits = """
+        SELECT КодЕдиницыИзмерения Id, ЕдиницаРус Name, Описание Description, CONVERT(nvarchar(32),КодОКЕИ) Okei
+        FROM dbo.ЕдиницыИзмерения ORDER BY ЕдиницаРус, КодЕдиницыИзмерения
+        """;
+
+    internal const string SELECT_ResourceExtraUnits = """
+        SELECT e.КодЕдиницыИзмеренияДополнительной Id, e.КодЕдиницыИзмерения UnitId, u.ЕдиницаРус Name, e.КоличествоЕдиниц Amount,
+               e.КоличествоЕдиницОсновных Equivalent, e.Точность Scale, e.МассаБрутто Gross
+        FROM dbo.ЕдиницыИзмеренияДополнительные e LEFT JOIN dbo.ЕдиницыИзмерения u ON u.КодЕдиницыИзмерения=e.КодЕдиницыИзмерения
+        WHERE e.КодРесурса=@Id ORDER BY e.КодЕдиницыИзмеренияДополнительной
+        """;
+
+    internal const string SELECT_ResourceTypes = """
+        SELECT t.КодТипаРесурса Id, t.ТипРесурса Name, c.КодКатегорииТипаРесурса CategoryId, c.КатегорияТипаРесурса Category,
+            CAST(CASE WHEN a.КодРесурса IS NULL THEN 0 ELSE 1 END AS bit) Direct,
+            CAST(CASE WHEN b.КодРесурса IS NULL THEN 0 ELSE 1 END AS bit) Inherited
+        FROM dbo.Ресурсы r CROSS JOIN dbo.ТипыРесурсов t
+        JOIN dbo.КатегорииТиповРесурсов c ON c.КодКатегорииТипаРесурса=t.КодКатегорииТипаРесурса
+        LEFT JOIN dbo.РесурсыТипыРесурсов a ON a.КодРесурса=r.КодРесурса AND a.КодТипаРесурса=t.КодТипаРесурса
+        LEFT JOIN dbo.РесурсыТипыРесурсов b ON b.КодРесурса=r.Parent AND b.КодТипаРесурса=t.КодТипаРесурса
+        WHERE r.КодРесурса=@Id ORDER BY c.КатегорияТипаРесурса, t.ТипРесурса
+        """;
+
+    internal const string UPDATE_ResourceType = """
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
+        IF NOT EXISTS (SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Id)
+        BEGIN ROLLBACK TRANSACTION; SELECT 0; RETURN; END;
+        IF @Add=1
+          INSERT dbo.РесурсыТипыРесурсов(КодРесурса,КодТипаРесурса)
+          SELECT @Id,@TypeId FROM dbo.Ресурсы r WHERE r.КодРесурса=@Id AND NOT EXISTS (
+            SELECT 1 FROM dbo.РесурсыТипыРесурсов WITH(UPDLOCK,HOLDLOCK)
+            WHERE КодРесурса IN (@Id,r.Parent) AND КодТипаРесурса=@TypeId)
+            AND EXISTS (SELECT 1 FROM dbo.ТипыРесурсов candidate WHERE candidate.КодТипаРесурса=@TypeId AND NOT EXISTS (
+              SELECT 1 FROM dbo.РесурсыТипыРесурсов existing WITH(UPDLOCK,HOLDLOCK)
+              JOIN dbo.ТипыРесурсов t ON t.КодТипаРесурса=existing.КодТипаРесурса
+              WHERE existing.КодРесурса=@Id AND t.КодКатегорииТипаРесурса<>candidate.КодКатегорииТипаРесурса));
+        ELSE
+          DELETE FROM dbo.РесурсыТипыРесурсов WHERE КодРесурса=@Id AND КодТипаРесурса=@TypeId;
+        IF @@ROWCOUNT<>1 BEGIN ROLLBACK TRANSACTION; SELECT 0; RETURN; END;
+        COMMIT TRANSACTION; SELECT 1;
+        """;
+
+    internal const string SELECT_ResourcePeople = """
+        SELECT a.КодРесурсаЛица Id,a.КодЛица PersonId,p.Кличка Name,a.Точность Scale
+        FROM dbo.РесурсыЛица a JOIN dbo.vwЛица p ON a.КодЛица=p.КодЛица
+        WHERE a.КодРесурса=@Id ORDER BY p.Кличка,a.КодРесурсаЛица
+        """;
+
+    internal const string UPDATE_ResourcePersonScale = """
+        UPDATE a SET Точность=@Scale, Изменил=@Actor, Изменено=GETUTCDATE()
+        FROM dbo.РесурсыЛица a
+        WHERE a.КодРесурса=@Id AND a.КодРесурсаЛица=@Link AND a.КодЛица=@Person
+          AND (a.Точность=@Original OR (a.Точность IS NULL AND @Original IS NULL))
+          AND EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Id);
+        SELECT @@ROWCOUNT;
+        """;
+
+    private const string ResourceFields = """
+        r.РесурсЛат AS LatinName, r.КодЕдиницыИзмерения AS UnitId, r.Точность AS Scale,
+        r.СпецНДС AS SpecialVat, r.КодВидаПодакцизногоТовара AS ExciseId, r.Изменено AS ChangedAt, r.Изменил AS ChangedBy,
+        CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование e
+             WHERE e.КодРесурса=r.КодРесурса) THEN 1 ELSE 0 END AS bit) AS Editable
+        """;
+
+    internal const string SELECT_ResourceCard = $"""
+        SELECT r.КодРесурса AS Id, r.Parent, r.РесурсРус AS Name, {ResourceFields}
+        FROM dbo.Ресурсы r WHERE r.КодРесурса=@Id
+        """;
+
+    // Изменение проверяет версию, родителя и право повторно в той же транзакции.
+    internal const string SAVE_ResourceCard = $"""
+        SET XACT_ABORT ON;
+        BEGIN TRY
+          BEGIN TRANSACTION;
+          DECLARE @key int; DECLARE @ids TABLE(Id int);
+          IF NOT EXISTS (SELECT 1 FROM dbo.Ресурсы r WITH (UPDLOCK,HOLDLOCK)
+             JOIN dbo.vwРесурсыТекущегоСотрудника_Редактирование e ON e.КодРесурса=r.КодРесурса
+             WHERE r.КодРесурса=@Source AND (r.Изменено=@Stamp OR (r.Изменено IS NULL AND @Stamp IS NULL))
+             AND ISNULL(r.Parent,0)=ISNULL(@OriginalParent,0) AND r.РесурсРус=@OriginalName)
+          BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          IF @Unit IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.ЕдиницыИзмерения WHERE КодЕдиницыИзмерения=@Unit)
+             OR @Excise IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.ВидыПодакцизныхТоваров WHERE КодВидаПодакцизногоТовара=@Excise)
+          BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          IF @Move=1 AND NOT EXISTS (
+              SELECT 1 FROM dbo.Ресурсы p WITH(UPDLOCK,HOLDLOCK)
+              JOIN dbo.Ресурсы s ON s.КодРесурса=@Source
+              JOIN dbo.vwРесурсыТекущегоСотрудника_Редактирование v ON v.КодРесурса=p.КодРесурса
+              WHERE p.КодРесурса=@Parent AND (@Create=1 OR p.L NOT BETWEEN s.L AND s.R))
+          BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          DECLARE @units TABLE (Prior bit, Id int, UnitId int, Digits int, Amount decimal(18,4),
+            Equivalent decimal(18,4), Gross decimal(18,3), PRIMARY KEY(Prior, Id));
+          IF @UnitChanges IS NOT NULL
+          BEGIN
+            DECLARE @unitXml xml = CONVERT(xml,@UnitChanges);
+            INSERT @units
+              SELECT CASE WHEN n.value('local-name(.)','nvarchar(10)')='old' THEN 1 ELSE 0 END,
+                 n.value('@id','int'), n.value('@unit','int'), NULLIF(n.value('@scale','int'),-1),
+                 n.value('@amount','decimal(18,4)'), n.value('@equivalent','decimal(18,4)'),
+                 NULLIF(n.value('@gross','decimal(18,3)'),-1)
+              FROM @unitXml.nodes('/units/*') x(n);
+            IF EXISTS (SELECT 1 FROM @units u WHERE Prior=0 AND
+              (@Unit IS NULL OR NOT EXISTS(SELECT 1 FROM dbo.ЕдиницыИзмерения WHERE КодЕдиницыИзмерения=u.UnitId)))
+            BEGIN ROLLBACK TRANSACTION; RETURN; END;
+            IF @Create=0 OR @Copy=1
+            BEGIN
+              IF (SELECT COUNT(*) FROM @units WHERE Prior=1) <>
+                 (SELECT COUNT(*) FROM dbo.ЕдиницыИзмеренияДополнительные WITH(UPDLOCK,HOLDLOCK) WHERE КодРесурса=@Source)
+                 OR EXISTS (SELECT Id,UnitId,Digits,Amount,Equivalent,Gross FROM @units WHERE Prior=1
+                    EXCEPT SELECT КодЕдиницыИзмеренияДополнительной,КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,
+                       КоличествоЕдиницОсновных,МассаБрутто FROM dbo.ЕдиницыИзмеренияДополнительные WHERE КодРесурса=@Source)
+              BEGIN ROLLBACK TRANSACTION; RETURN; END;
+            END;
+            IF @Create=0
+              DELETE u FROM dbo.vwЕдиницыИзмеренияДополнительные u WHERE u.КодРесурса=@Source
+                AND NOT EXISTS (SELECT 1 FROM @units WHERE Prior=0 AND Id=u.КодЕдиницыИзмеренияДополнительной);
+          END;
+          IF @ChangeUnit=1 AND (@Copy=0 OR @UnitChanges IS NULL) AND EXISTS(SELECT 1 FROM dbo.ЕдиницыИзмеренияДополнительные WITH (UPDLOCK,HOLDLOCK) WHERE КодРесурса=@Source)
+          BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          IF @Rights IS NOT NULL
+          BEGIN
+            DECLARE @doc xml=CONVERT(xml,@Rights);
+            DECLARE @before TABLE (Person int, ResourceId int, IsAdmin bit, PRIMARY KEY(Person,ResourceId));
+            DECLARE @diff TABLE (Person int PRIMARY KEY, Flag int);
+            INSERT @before SELECT n.value('@id','int'),n.value('@source','int'),n.value('@admin','bit')
+                FROM @doc.nodes('/rights/old') x(n);
+            INSERT @diff SELECT n.value('@id','int'),n.value('@flag','int') FROM @doc.nodes('/rights/change') x(n);
+            DECLARE @actual TABLE (Person int, ResourceId int, IsAdmin bit);
+            INSERT @actual SELECT p.КодСотрудника,p.КодРесурса,p.МожетДаватьПрава
+              FROM dbo.ПраваРесурсы p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.Ресурсы a WITH(HOLDLOCK) ON a.КодРесурса=p.КодРесурса
+              JOIN dbo.Ресурсы r ON a.L<=r.L AND a.R>=r.R WHERE r.КодРесурса=@Source;
+            IF @Create=1 OR @Move=1 OR NOT EXISTS(SELECT 1 FROM @actual WHERE Person=@Actor AND IsAdmin=1)
+               OR EXISTS(SELECT * FROM @actual EXCEPT SELECT * FROM @before)
+               OR EXISTS(SELECT * FROM @before EXCEPT SELECT * FROM @actual)
+               OR EXISTS(SELECT 1 FROM @diff WHERE Person=@Actor OR Person<=0 OR Flag NOT IN(-1,0,1))
+            BEGIN ROLLBACK TRANSACTION; RETURN; END;
+            DELETE p FROM dbo.ПраваРесурсы p JOIN @diff d ON d.Person=p.КодСотрудника
+              WHERE p.КодРесурса=@Source AND d.Flag=-1;
+            UPDATE p SET МожетДаватьПрава=d.Flag, Изменил=@Actor, Изменено=GETUTCDATE()
+              FROM dbo.ПраваРесурсы p JOIN @diff d ON d.Person=p.КодСотрудника
+              WHERE p.КодРесурса=@Source AND d.Flag>=0;
+            INSERT dbo.ПраваРесурсы(КодРесурса,КодСотрудника,МожетДаватьПрава,Изменил,Изменено)
+              SELECT @Source,d.Person,d.Flag,@Actor,GETUTCDATE() FROM @diff d WHERE d.Flag>=0
+              AND NOT EXISTS(SELECT 1 FROM @actual a WHERE a.Person=d.Person AND a.ResourceId=@Source);
+          END;
+          IF @Create=1
+          BEGIN
+            IF @Parent IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Parent)
+            BEGIN ROLLBACK TRANSACTION; RETURN; END;
+            INSERT dbo.vwРесурсыТекущегоСотрудника_Редактирование
+              (Parent,РесурсРус,РесурсЛат,РесурсRL,КодЕдиницыИзмерения,Точность,СпецНДС,КодВидаПодакцизногоТовара,Изменил,Изменено)
+            OUTPUT inserted.КодРесурса INTO @ids
+            VALUES (@Parent,@Name,@Latin,@Name+N' '+@Latin,@Unit,@Scale,@Vat,@Excise,@Actor,GETUTCDATE());
+            SELECT @key=Id FROM @ids;
+            IF @Copy=1 AND @UnitChanges IS NULL
+              INSERT dbo.vwЕдиницыИзмеренияДополнительные
+                (КодРесурса,КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,КоличествоЕдиницОсновных,МассаБрутто,Изменил,Изменено)
+              SELECT @key,КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,КоличествоЕдиницОсновных,МассаБрутто,@Actor,GETUTCDATE()
+              FROM dbo.ЕдиницыИзмеренияДополнительные WHERE КодРесурса=@Source;
+          END
+          ELSE
+          BEGIN
+            SET @key=@Source;
+            IF @Move=1 UPDATE dbo.vwРесурсыТекущегоСотрудника_Редактирование SET Parent=@Parent WHERE КодРесурса=@Source;
+            UPDATE dbo.vwРесурсыТекущегоСотрудника_Редактирование
+            SET РесурсРус=@Name,РесурсЛат=@Latin,РесурсRL=@Name+N' '+@Latin,Точность=@Scale,
+                КодЕдиницыИзмерения=@Unit,СпецНДС=@Vat,КодВидаПодакцизногоТовара=@Excise,
+                Изменил=@Actor,Изменено=GETUTCDATE() WHERE КодРесурса=@key;
+            IF @@ROWCOUNT<>1 BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          END;
+          IF @UnitChanges IS NOT NULL
+          BEGIN
+            IF @Create=0
+              UPDATE u SET КодЕдиницыИзмерения=v.UnitId, Точность=v.Digits, КоличествоЕдиниц=v.Amount,
+                КоличествоЕдиницОсновных=v.Equivalent, МассаБрутто=v.Gross, Изменил=@Actor, Изменено=GETUTCDATE()
+              FROM dbo.vwЕдиницыИзмеренияДополнительные u
+              JOIN @units v ON v.Id=u.КодЕдиницыИзмеренияДополнительной AND v.Prior=0
+              WHERE u.КодРесурса=@key AND EXISTS (
+                SELECT v.UnitId,v.Digits,v.Amount,v.Equivalent,v.Gross
+                EXCEPT SELECT UnitId,Digits,Amount,Equivalent,Gross FROM @units WHERE Id=v.Id AND Prior=1);
+            INSERT dbo.vwЕдиницыИзмеренияДополнительные
+                (КодРесурса,КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,КоличествоЕдиницОсновных,МассаБрутто,Изменил,Изменено)
+              SELECT @key,UnitId,Digits,Amount,Equivalent,Gross,@Actor,GETUTCDATE()
+              FROM @units WHERE Prior=0 AND (@Create=1 OR Id<0);
+            IF EXISTS(SELECT UnitId,Digits,Amount,Equivalent,Gross,COUNT(*) FROM @units WHERE Prior=0
+                      GROUP BY UnitId,Digits,Amount,Equivalent,Gross
+                      EXCEPT SELECT КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,КоличествоЕдиницОсновных,МассаБрутто,COUNT(*)
+                      FROM dbo.ЕдиницыИзмеренияДополнительные WHERE КодРесурса=@key
+                      GROUP BY КодЕдиницыИзмерения,Точность,КоличествоЕдиниц,КоличествоЕдиницОсновных,МассаБрутто)
+              OR (SELECT COUNT(*) FROM @units WHERE Prior=0) <>
+                 (SELECT COUNT(*) FROM dbo.ЕдиницыИзмеренияДополнительные WHERE КодРесурса=@key)
+            BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          END;
+          IF NOT EXISTS(SELECT 1 FROM dbo.Ресурсы WHERE КодРесурса=@key AND РесурсРус=@Name
+             AND ISNULL(РесурсЛат,N'')=@Latin AND Точность=@Scale AND ISNULL(Parent,0)=ISNULL(@Parent,0)
+             AND ISNULL(КодЕдиницыИзмерения,0)=ISNULL(@Unit,0) AND ISNULL(КодВидаПодакцизногоТовара,0)=ISNULL(@Excise,0)
+             AND (СпецНДС=@Vat OR (СпецНДС IS NULL AND @Vat IS NULL)))
+          BEGIN ROLLBACK TRANSACTION; RETURN; END;
+          SELECT r.КодРесурса AS Id, r.Parent, r.РесурсРус AS Name, {ResourceFields}
+          FROM dbo.Ресурсы r WHERE r.КодРесурса=@key;
+          COMMIT TRANSACTION;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+          DECLARE @error nvarchar(2048)=ERROR_MESSAGE();
+          RAISERROR(N'%s',16,1,@error);
+        END CATCH
+        """;
+
+    // Только DS_user. Результат дополнительно сверяется в DS_resource.
+    internal const string DELETE_ResourceCard = """
+        DECLARE @rc int;
+        EXEC @rc=master.dbo.sp_Delete_Ресурс @КодРесурсаУдаляемого=@Id, @КодРесурсаЗамещающего=@Replacement, @Выполнить=1;
+        SELECT @rc AS ProcedureStatus;
+        """;
+
     private const string ResourceProjection = """
         r.КодРесурса AS Id, r.РесурсРус AS Name, r.Parent, r.L AS [Left], r.R AS [Right],
         CAST(CASE WHEN r.R>r.L+1 THEN 1 ELSE 0 END AS bit) AS HasChildren
@@ -162,7 +404,7 @@ public static class SQLQueries
     internal static readonly string SELECT_ResourceLevel = ResourceArea + $"""
         SELECT r.КодРесурса AS Id, r.РесурсРус AS Name, r.Parent, r.L AS [Left], r.R AS [Right],
                CAST(CASE WHEN (@Enabled=0 AND r.R>r.L+1) OR child.Found=1 THEN 1 ELSE 0 END AS bit) AS HasChildren,
-               own.TextMatch
+               {ResourceFields}, own.TextMatch
         FROM dbo.Ресурсы r
         CROSS APPLY (SELECT CAST(CASE WHEN {ResourcePersonPredicate} THEN 1 ELSE 0 END AS bit) AS TextMatch) own
         OUTER APPLY (
@@ -219,7 +461,7 @@ public static class SQLQueries
             SELECT p.КодРесурса, p.Parent, p.L, p.R
             FROM paths c JOIN dbo.Ресурсы p ON p.КодРесурса=c.Parent AND p.L<c.L AND p.R>c.R
         )
-        SELECT {ResourceProjection}, CAST(CASE WHEN f.Code IS NULL THEN 0 ELSE 1 END AS bit) AS TextMatch,
+        SELECT {ResourceProjection}, {ResourceFields}, CAST(CASE WHEN f.Code IS NULL THEN 0 ELSE 1 END AS bit) AS TextMatch,
                ISNULL(f.Total,0) AS Total
         FROM (SELECT DISTINCT КодРесурса FROM paths) a JOIN dbo.Ресурсы r ON r.КодРесурса=a.КодРесурса
         LEFT JOIN @found f ON f.Code=r.КодРесурса

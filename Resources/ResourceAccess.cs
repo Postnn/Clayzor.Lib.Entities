@@ -4,7 +4,8 @@ using Clayzor.Lib.Entities.Inventory;
 namespace Clayzor.Lib.Entities.Resources;
 
 /// <summary>Эффективное право сотрудника. Унаследованное разрешение не является прямой записью.</summary>
-public sealed record ResourceGrant(int EmployeeId, string Name, bool Admin, bool Inherited);
+public sealed record ResourceGrant(int EmployeeId, string Name, bool Admin, bool Inherited,
+    string? Editor = null, DateTime? Edited = null);
 
 /// <summary>Права для отображения в окне. При записи команда заново проверяет своё разрешение.</summary>
 public sealed record ResourceAccess(bool MenuAccess, bool Editable, bool Adminable, bool CanExport,
@@ -17,6 +18,8 @@ public sealed record ResourceAccess(bool MenuAccess, bool Editable, bool Adminab
         public string? ФИО { get; set; }
         public byte? МожетДаватьПрава { get; set; }
         public int? Наследуется { get; set; }
+        public string? ФИОИзменил { get; set; }
+        public DateTime? Изменено { get; set; }
     }
 
     /// <summary>Роли бухгалтерского экспорта применяются в любой области, независимо от прав редактирования.</summary>
@@ -41,7 +44,7 @@ public sealed record ResourceAccess(bool MenuAccess, bool Editable, bool Adminab
             .Select(group => group.OrderByDescending(x => x.МожетДаватьПрава == 1)
                                   .ThenByDescending(x => x.Наследуется == 0).First())
             .Select(x => new ResourceGrant(x.КодСотрудника, x.Сотрудник ?? x.ФИО ?? $"#{x.КодСотрудника}",
-                x.МожетДаватьПрава == 1, x.Наследуется != 0))
+                x.МожетДаватьПрава == 1, x.Наследуется != 0, x.ФИОИзменил, x.Изменено))
             .OrderBy(x => x.Name).ThenBy(x => x.EmployeeId).ToArray();
         return new(menu, edit[0] == 1, grants.Any(x => x.EmployeeId == employee.Id && x.Admin),
             HasAccountingRole(employee), grants);
