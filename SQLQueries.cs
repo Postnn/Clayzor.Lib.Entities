@@ -17,12 +17,108 @@ public static class SQLQueries
 
     /// <summary>Базовые поля NestedSet. Загрузка с ограничениями выполняется через источник данных.</summary>
     public const string SELECT_ResourceTree = """
-        SELECT КодРесурса AS Id, РесурсРус AS Name, РесурсЛат AS LatinName, Parent, L, R
+        SELECT КодРесурса AS Id, РесурсРус AS Name, РесурсРус AS QuickText, РесурсЛат AS LatinName, Parent, L, R
         FROM dbo.Ресурсы
         """;
 
-    // Читаем дерево в одном запросе. Слова и лица должны относиться к одной и той же записи.
-    internal static string SELECT_ResourceMatches(string? treePredicate) => $"""
+    // Запись только через то же представление, что в V3. Не используем служебную личность вместо сотрудника.
+    internal const string UPDATE_ResourcePosition = """
+        SET XACT_ABORT ON;
+        BEGIN TRY
+            BEGIN TRANSACTION;
+            DECLARE @l int, @r int, @old int, @destL int, @destR int, @parent int, @position int;
+            SELECT @l=L,@r=R,@old=Parent FROM dbo.Ресурсы WITH (UPDLOCK,HOLDLOCK) WHERE КодРесурса=@Id;
+            SELECT @destL=L,@destR=R,@parent=Parent FROM dbo.Ресурсы WITH (UPDLOCK,HOLDLOCK) WHERE КодРесурса=@Target;
+            IF @old IS NULL OR @l IS NULL OR @destL IS NULL OR @l<>@ExpectedLeft OR @r<>@ExpectedRight
+              OR @old<>@OldParent OR @destL<>@TargetLeft OR @destR<>@TargetRight
+              OR @destL BETWEEN @l AND @r OR (@Reorder=1 AND (@parent IS NULL OR @parent<>@old))
+            BEGIN ROLLBACK TRANSACTION; SELECT 0; RETURN; END;
+            IF @Reorder=0 SET @parent=@Target;
+            IF NOT EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники
+                 WHERE КодСотрудника=@Actor AND SID=SUSER_SID() AND SUSER_SNAME()=@Login)
+              OR NOT EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@Id)
+              OR NOT EXISTS(SELECT 1 FROM dbo.vwРесурсыТекущегоСотрудника_Редактирование WHERE КодРесурса=@parent)
+            BEGIN ROLLBACK TRANSACTION; SELECT -1; RETURN; END;
+            IF @Reorder=1
+            BEGIN
+                SET @position=@destL;
+                UPDATE dbo.vwРесурсыТекущегоСотрудника_Редактирование SET L=@position WHERE КодРесурса=@Id;
+            END
+            ELSE
+                UPDATE dbo.vwРесурсыТекущегоСотрудника_Редактирование SET Parent=@parent WHERE КодРесурса=@Id;
+            IF @@ROWCOUNT<>1 OR NOT EXISTS(
+                SELECT 1 FROM dbo.Ресурсы s JOIN dbo.Ресурсы p ON p.КодРесурса=s.Parent
+                WHERE s.КодРесурса=@Id AND s.Parent=@parent AND p.L<s.L AND p.R>s.R
+                AND (@Reorder=0 OR s.L<>@l))
+            BEGIN ROLLBACK TRANSACTION; SELECT 0; RETURN; END;
+            COMMIT TRANSACTION;
+            SELECT 1;
+        END TRY
+        BEGIN CATCH
+            IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+            DECLARE @msg nvarchar(2048);
+            SET @msg=ERROR_MESSAGE();
+            RAISERROR(N'%s',16,1,@msg);
+        END CATCH
+        """;
+
+    // Справочник ресурсов. Общая область для уровней, поиска и повторной проверки выбора.
+    private const string ResourceArea = """
+        DECLARE @branches TABLE (Id int, Mode int, L int, R int);
+        DECLARE @rxml xml = CONVERT(xml,@Roots);
+        INSERT INTO @branches
+        SELECT r.КодРесурса, x.n.value('@mode','int'), r.L, r.R
+        FROM @rxml.nodes('/r') x(n)
+        JOIN dbo.Ресурсы r ON r.КодРесурса=x.n.value('@id','int');
+        IF @@ROWCOUNT<>@RootCount
+        BEGIN SELECT -1 AS Id RETURN END;
+        DECLARE @companies TABLE (Id int PRIMARY KEY);
+        DECLARE @pxml xml = CONVERT(xml,@People);
+        INSERT INTO @companies SELECT p.n.value('@id','int') FROM @pxml.nodes('/p') p(n);
+
+        """;
+
+    private const string ResourceScopePredicate = """
+        (@RootCount=0 OR EXISTS (SELECT 1 FROM @branches a WHERE
+          (a.Mode IN (16,18) AND r.L>=a.L AND r.R<=a.R)
+          OR (a.Mode IN (2,34) AND r.КодРесурса=a.Id)
+          OR (a.Mode IN (32,34) AND r.Parent=a.Id)))
+        """;
+
+    private const string ResourcePersonPredicate = """
+        (@Enabled=0 OR
+          (@PersonCount=0 AND NOT EXISTS(SELECT 1 FROM dbo.РесурсыЛица o WHERE o.КодРесурса=r.КодРесурса))
+          OR (@PersonCount>0 AND
+              (SELECT COUNT(DISTINCT o.КодЛица) FROM dbo.РесурсыЛица o JOIN @companies a ON a.Id=o.КодЛица
+               WHERE o.КодРесурса=r.КодРесурса)>=CASE WHEN @MatchAll=1 THEN @PersonCount ELSE 1 END))
+        """;
+
+    private const string ResourceProjection = """
+        r.КодРесурса AS Id, r.РесурсРус AS Name, r.Parent, r.L AS [Left], r.R AS [Right],
+        CAST(CASE WHEN r.R>r.L+1 THEN 1 ELSE 0 END AS bit) AS HasChildren
+        """;
+
+    // Не читаем соседние уровни. У ограниченной области показываем только верхние из заданных корней.
+    internal static readonly string SELECT_ResourceLevel = ResourceArea + $"""
+        SELECT {ResourceProjection}, CAST(CASE WHEN {ResourcePersonPredicate} THEN 1 ELSE 0 END AS bit) AS TextMatch
+        FROM dbo.Ресурсы r
+        WHERE {ResourceScopePredicate} AND
+          ((@ParentId IS NOT NULL AND r.Parent=@ParentId)
+           OR (@ParentId IS NULL AND @RootCount=0 AND r.Parent IS NULL)
+           OR (@ParentId IS NULL AND @RootCount>0 AND EXISTS (SELECT 1 FROM @branches a WHERE a.Id=r.КодРесурса)
+             AND NOT EXISTS (SELECT 1 FROM @branches a WHERE r.L>a.L AND r.R<a.R)))
+          AND (@Restore IS NULL OR @ParentId IS NOT NULL OR EXISTS(
+             SELECT 1 FROM dbo.Ресурсы t WHERE t.КодРесурса=@Restore AND t.L>=r.L AND t.R<=r.R))
+        ORDER BY r.L OPTION (RECOMPILE)
+        """;
+
+    internal static readonly string SELECT_ResourceChoice = ResourceArea + $"""
+        SELECT {ResourceProjection}, r.РесурсЛат AS LatinName, CAST(1 AS bit) AS TextMatch
+        FROM dbo.Ресурсы r WHERE r.КодРесурса=@Choice AND {ResourceScopePredicate} AND {ResourcePersonPredicate}
+        """;
+
+    // Условия панели сгенерированы ClayTree. До получения путей отбираем не более 100 совпадений.
+    internal static string SELECT_ResourceMatches(string? treePredicate) => ResourceArea + $"""
         DECLARE @tokens xml = CONVERT(xml, @Words);
         DECLARE @terms TABLE (Word nvarchar(500) NOT NULL);
         INSERT INTO @terms
@@ -30,23 +126,33 @@ public static class SQLQueries
             Инвентаризация.dbo.fn_SplitWords(x.n.value('(text())[1]', 'nvarchar(500)'))))
         FROM @tokens.nodes('/w') x(n);
         IF EXISTS(SELECT 1 FROM @terms WHERE LEN(Word)=0)
-        BEGIN RAISERROR(N'Не удалось распознать поисковое выражение.',16,1) RETURN END
-        SELECT r.КодРесурса AS Id, r.РесурсРус AS Name, r.РесурсЛат AS LatinName, r.Parent,
-               r.L AS [Left], r.R AS [Right],
-               CAST(CASE WHEN ({treePredicate ?? "1=1"}) AND (r.КодРесурса=@Number OR NOT EXISTS (
-                 SELECT 1 FROM @terms t WHERE CHARINDEX(
-                   CASE WHEN @Contains=1 THEN t.Word ELSE N' '+t.Word END, N' '+r.РесурсRL)=0
-               )) THEN 1 ELSE 0 END AS bit) AS TextMatch,
-               CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.Валюты v WHERE v.КодВалюты=r.КодРесурса)
-                   THEN 1 ELSE 0 END AS bit) AS Currency,
-               links.TotalLinks, links.MatchingLinks
+        BEGIN RAISERROR(N'Не удалось распознать поисковое выражение.',16,1) RETURN END;
+        DECLARE @found TABLE (Code int PRIMARY KEY, Total int);
+        INSERT INTO @found
+        SELECT TOP (@Limit) r.КодРесурса, COUNT(*) OVER()
         FROM dbo.Ресурсы r
-        CROSS APPLY (
-           SELECT COUNT(*) AS TotalLinks,
-             COUNT(DISTINCT CASE WHEN p.КодЛица IN @Persons THEN p.КодЛица END) AS MatchingLinks
-           FROM dbo.РесурсыЛица p WHERE p.КодРесурса=r.КодРесурса
-        ) links
-        ORDER BY r.L
+        CROSS APPLY (SELECT r.КодРесурса AS Id, r.РесурсРус AS Name, r.РесурсЛат AS LatinName, @QuickText AS QuickText) AS treeFields
+        WHERE (@Currency=0 OR EXISTS (SELECT 1 FROM dbo.Валюты v WHERE v.КодВалюты=r.КодРесурса))
+          AND (@Unused=0 OR NOT EXISTS(SELECT 1 FROM dbo.РесурсыЛица l WHERE l.КодРесурса=r.КодРесурса))
+          AND (@IdCount=0 OR r.КодРесурса IN @Ids)
+          AND {ResourceScopePredicate} AND {ResourcePersonPredicate} AND ({treePredicate ?? "1=1"})
+          AND (@Restore IS NULL OR r.КодРесурса=@Restore)
+          AND (r.КодРесурса=@Number OR NOT EXISTS (
+              SELECT 1 FROM @terms t WHERE CHARINDEX(N' '+t.Word,N' '+r.РесурсRL)=0))
+        ORDER BY r.L OPTION (RECOMPILE);
+        ;WITH paths AS (
+            SELECT r.КодРесурса, r.Parent, r.L, r.R
+            FROM dbo.Ресурсы r INNER JOIN @found f ON f.Code=r.КодРесурса
+            UNION ALL
+            SELECT p.КодРесурса, p.Parent, p.L, p.R
+            FROM paths c JOIN dbo.Ресурсы p ON p.КодРесурса=c.Parent AND p.L<c.L AND p.R>c.R
+        )
+        SELECT {ResourceProjection}, CAST(CASE WHEN f.Code IS NULL THEN 0 ELSE 1 END AS bit) AS TextMatch,
+               ISNULL(f.Total,0) AS Total
+        FROM (SELECT DISTINCT КодРесурса FROM paths) a JOIN dbo.Ресурсы r ON r.КодРесурса=a.КодРесурса
+        LEFT JOIN @found f ON f.Code=r.КодРесурса
+        WHERE {ResourceScopePredicate}
+        ORDER BY r.L OPTION (MAXRECURSION 0)
         """;
 
     /// <summary>Видимый в DS_person код лица сотрудника для UserRedirector.</summary>
