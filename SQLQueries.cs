@@ -6,6 +6,33 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>DS_person. Видимый каталог для точного ограничения дерева типов лиц.</summary>
+    internal const string SELECT_PersonThemeCatalog = """
+        SELECT Каталог FROM dbo.vwКаталоги WHERE КодКаталога = @CatalogId
+        """;
+
+    /// <summary>DS_person. Видимые темы из search.aspx, без выдачи скрытых родителей.</summary>
+    public const string SELECT_PersonThemeTree = """
+        -- Сначала административные строки, затем отсутствующие среди них узлы дерева.
+        WITH Visible AS (
+            SELECT DISTINCT КодТемыЛица, ТемаЛица, Parent, L, R, 1 AS CanReturn
+            FROM dbo.vwТемыЛиц_Администрирование WHERE КодТемыЛица IS NOT NULL
+            UNION
+            SELECT t.КодТемыЛица, t.ТемаЛица, t.Parent, t.L, t.R, t.[type]
+            FROM dbo.vwТемыЛиц_Tree t
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.vwТемыЛиц_Администрирование a
+                              WHERE a.КодТемыЛица = t.КодТемыЛица)
+        )
+        SELECT v.КодТемыЛица AS Id, v.ТемаЛица AS Name, v.Parent, v.L, v.R, v.CanReturn
+        FROM Visible v
+        WHERE @CatalogId IS NULL OR EXISTS (
+            SELECT 1 FROM dbo.ТипыЛиц p
+            JOIN dbo.vwКаталоги c ON c.КодКаталога = p.КодКаталога
+            JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица = p.КодТемыЛица
+            WHERE p.КодКаталога = @CatalogId AND p.КодТемыЛица = v.КодТемыЛица)
+        ORDER BY v.L, v.КодТемыЛица
+        """;
+
     // Область меню V3 на DS_person. Сотрудник уже определён на DS_user.
     internal const string SELECT_ResourceMenuAccess = """
         SELECT TOP (1) 1 FROM dbo.ПраваРесурсы p
