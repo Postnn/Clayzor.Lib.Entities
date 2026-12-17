@@ -6,6 +6,77 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>DS_person. Все видимые каталоги темы либо все темы каталога, включая ещё не связанные.</summary>
+    internal const string SELECT_ThemeComposition = """
+        SELECT c.КодКаталога AS CatalogId, c.Каталог AS Catalog,
+               t.КодТемыЛица AS ThemeId, t.ТемаЛица AS Theme, p.КодТипаЛица AS TypeId,
+               CONVERT(bit, CASE WHEN EXISTS (
+                   SELECT 1 FROM dbo.vwТемыЛиц_Администрирование a
+                   WHERE a.КодКаталога=c.КодКаталога AND a.КодТемыЛица=t.КодТемыЛица
+               ) THEN 1 ELSE 0 END) AS Administered
+        FROM dbo.vwКаталоги c CROSS JOIN dbo.vwТемыЛиц t
+        LEFT JOIN dbo.ТипыЛиц p ON p.КодКаталога=c.КодКаталога AND p.КодТемыЛица=t.КодТемыЛица
+        WHERE (@Catalog IS NULL OR c.КодКаталога=@Catalog)
+          AND (@Theme IS NULL OR t.КодТемыЛица=@Theme)
+        ORDER BY c.Каталог, c.КодКаталога, t.КодТемыЛица
+        """;
+
+    /// <summary>DS_person. Изменяет ровно одну пару после повторной проверки полномочий и исходного ключа.</summary>
+    internal const string SAVE_ThemeComposition = """
+        SET NOCOUNT ON;
+        SET XACT_ABORT ON;
+        DECLARE @Actual int, @Count int, @Result int;
+        BEGIN TRY
+            BEGIN TRANSACTION;
+            -- Блокировка диапазона по уникальной паре действует и при отсутствии строки.
+            SELECT @Actual=MAX(КодТипаЛица), @Count=COUNT(*)
+            FROM dbo.ТипыЛиц WITH (UPDLOCK,HOLDLOCK)
+            WHERE КодКаталога=@Catalog AND КодТемыЛица=@Theme;
+
+            IF @Actor IS NULL OR @Actor<=0 OR NOT EXISTS (
+                SELECT 1 FROM dbo.vwТемыЛиц_Администрирование a WITH (HOLDLOCK)
+                JOIN dbo.vwКаталоги c ON c.КодКаталога=a.КодКаталога
+                JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=a.КодТемыЛица
+                WHERE a.КодКаталога=@Catalog AND a.КодТемыЛица=@Theme
+                  AND c.Каталог=@CatalogName AND t.ТемаЛица=@ThemeName)
+                SET @Result=-1;
+            ELSE IF @Include=1 AND @Expected IS NULL AND @Count=0
+            BEGIN
+                INSERT dbo.ТипыЛиц (КодКаталога,КодТемыЛица) VALUES (@Catalog,@Theme);
+                SET @Result=@@ROWCOUNT;
+            END
+            ELSE IF @Include=0 AND @Count=1 AND @Actual=@Expected
+            BEGIN
+                IF EXISTS (SELECT 1 FROM dbo.Лица_ТипыЛиц WITH (HOLDLOCK) WHERE КодТипаЛица=@Expected)
+                    SET @Result=-2;
+                ELSE
+                BEGIN
+                    DELETE dbo.ТипыЛиц WHERE КодКаталога=@Catalog AND КодТемыЛица=@Theme AND КодТипаЛица=@Expected;
+                    SET @Result=@@ROWCOUNT;
+                END
+            END
+            ELSE SET @Result=0;
+
+            IF @Result=1 AND (SELECT COUNT(*) FROM dbo.ТипыЛиц
+                WHERE КодКаталога=@Catalog AND КодТемыЛица=@Theme)=CONVERT(int,@Include)
+                COMMIT TRANSACTION;
+            ELSE
+            BEGIN
+                ROLLBACK TRANSACTION;
+                IF @Result=1 SET @Result=0;
+            END
+            SELECT @Result;
+        END TRY
+        BEGIN CATCH
+            DECLARE @Number int, @Message nvarchar(4000);
+            SELECT @Number=ERROR_NUMBER(), @Message=ERROR_MESSAGE();
+            IF XACT_STATE()<>0 ROLLBACK TRANSACTION;
+            IF @Include=0 AND @Number=547 AND CHARINDEX('"FK_Лица_ТипыЛиц_ТипыЛиц"',@Message)>0
+                SELECT -2;
+            ELSE RAISERROR(N'Ошибка SQL %d: %s',16,1,@Number,@Message);
+        END CATCH
+        """;
+
     /// <summary>Снимок прямых прав получателя для проверки версии. Не передавать браузеру.</summary>
     internal const string SELECT_ThemeGrantSnapshot = """
         SELECT КодПраваТипыЛиц Id, ISNULL(КодКаталога,0) Catalog, ISNULL(КодТемыЛица,0) Theme,
