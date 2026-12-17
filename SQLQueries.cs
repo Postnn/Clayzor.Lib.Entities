@@ -77,7 +77,11 @@ public static class SQLQueries
         FROM dbo.НастройкиПараметры p
         LEFT JOIN dbo.vwНастройки s ON s.Параметр=p.Параметр
           AND s.КодНастройкиКлиента IN (0,@Clid) AND s.КодНастройкиОбщей=0
-        WHERE p.Параметр IN ('PersonDSectionsJ','PersonDSectionsN','PersonChange','PersonDateOld','PersonPageSize')
+        WHERE p.Параметр IN ('PersonDSectionsJ','PersonDSectionsN','PersonChange','PersonDateOld','PersonPageSize',
+                             'PersonWhereSearch','PersonHowSearch','PersonType','PersonCheck','PersonOPForma',
+                             'PersonSubThemes','PersonBProject','PersonSubBProject','PersonAllBProject',
+                             'PersonUsers','PersonThemes','PersonTUnion','PersonLink','PersonLinkType',
+                             'PersonForSend','PersonAdvSearch','PersonArea','PersonValidAt','PersonEmployee')
         ORDER BY p.Параметр, s.КодНастройкиКлиента
         """;
 
@@ -1736,6 +1740,79 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
 
     /// <summary>Поиск лиц в базе справочников.</summary>
     public const string SP_Лица_Поиск = "dbo.sp_Лица_Поиск";
+
+    /// <summary>Бизнес-проекты для дополнительного фильтра. Параметры: Search, LimitPlusOne.</summary>
+    public const string SELECT_PersonFilterBusinessProjects = @"
+SELECT TOP (@LimitPlusOne)
+       КодБизнесПроекта AS Id, -- идентификатор проекта
+       БизнесПроект AS Name    -- название проекта
+FROM dbo.vwБизнесПроекты
+WHERE @Search = '' OR Инвентаризация.dbo.fn_ReplaceRusLat(БизнесПроект) LIKE Инвентаризация.dbo.fn_ReplaceRusLat(@Search) + '%'
+ORDER BY БизнесПроект, КодБизнесПроекта";
+
+    /// <summary>Бизнес-проект по идентификатору. Параметр: Id.</summary>
+    public const string SELECT_PersonFilterBusinessProjectById = @"
+SELECT КодБизнесПроекта AS Id, -- идентификатор проекта
+       БизнесПроект AS Name    -- название проекта
+FROM dbo.vwБизнесПроекты
+WHERE КодБизнесПроекта = @Id";
+
+    /// <summary>Страны регистрации для дополнительного фильтра. Параметры: Search, LimitPlusOne.</summary>
+    public const string SELECT_PersonFilterCountries = @"
+SELECT TOP (@LimitPlusOne)
+       КодТерритории AS Id, -- идентификатор страны
+       Территория AS Name   -- название страны
+FROM dbo.Территории
+WHERE КодТТерритории = 2
+  AND (@Search = '' OR Территория LIKE @Search + '%' OR Caption LIKE @Search + '%')
+ORDER BY Территория, КодТерритории";
+
+    /// <summary>Страна регистрации по идентификатору. Параметр: Id.</summary>
+    public const string SELECT_PersonFilterCountryById = @"
+SELECT КодТерритории AS Id, -- идентификатор страны
+       Территория AS Name   -- название страны
+FROM dbo.Территории
+WHERE КодТерритории = @Id AND КодТТерритории = 2";
+
+    /// <summary>Темы лиц для дополнительного фильтра. Параметры: Search, LimitPlusOne.</summary>
+    public const string SELECT_PersonFilterThemes = @"
+SELECT TOP (@LimitPlusOne) Id, Name
+FROM (
+    SELECT КодТемыЛица AS Id, -- идентификатор темы
+           ТемаЛица AS Name  -- название темы
+    FROM dbo.vwТемыЛиц_Администрирование
+    WHERE КодТемыЛица IS NOT NULL AND ТемаЛица LIKE '%' + @Search + '%'
+    UNION
+    SELECT КодТемыЛица, ТемаЛица
+    FROM dbo.vwТемыЛиц_Tree
+    WHERE КодТемыЛица NOT IN (SELECT КодТемыЛица FROM dbo.vwТемыЛиц_Администрирование WHERE КодТемыЛица IS NOT NULL)
+      AND ТемаЛица LIKE '%' + @Search + '%'
+) T
+ORDER BY Name, Id
+OPTION (MAXDOP 1)";
+
+    /// <summary>Тема лица по идентификатору. Параметр: Id.</summary>
+    public const string SELECT_PersonFilterThemeById = @"
+SELECT КодТемыЛица AS Id, -- идентификатор темы
+       ТемаЛица AS Name   -- название темы
+FROM dbo.vwТемыЛиц
+WHERE КодТемыЛица = @Id";
+
+    /// <summary>Подписи тем по списку идентификаторов. Параметр: Ids.</summary>
+    public const string SELECT_PersonFilterThemeSet = @"
+SELECT КодТемыЛица AS Id, -- идентификатор темы
+       ТемаЛица AS Name   -- название темы
+FROM dbo.vwТемыЛиц
+WHERE КодТемыЛица IN (SELECT value FROM Инвентаризация.dbo.fn_SplitInts(@Ids))
+ORDER BY ТемаЛица, КодТемыЛица";
+
+    /// <summary>Все организационно-правовые формы с сохранением вида лица.</summary>
+    public const string SELECT_PersonFilterIncorporationForms = @"
+SELECT КодОргПравФормы AS Id, -- идентификатор ОПФ
+       ОргПравФорма AS Name,  -- название ОПФ
+       ТипЛица AS PersonKind  -- вид лица: 1 — юридическое, 2 — физическое
+FROM dbo.ОргПравФормы
+ORDER BY ОргПравФорма, КодОргПравФормы";
 
     /// <summary>Лицо по идентификатору. Параметр: Id.</summary>
     public const string SELECT_ЛицоПоИдентификатору = @"

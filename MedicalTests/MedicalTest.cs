@@ -98,6 +98,7 @@ public static class DapperColumnMapper
         RegisterColumnMap<Inventory.Employee>();
         RegisterColumnMap<Inventory.Equipment>();
         RegisterColumnMap<Inventory.PersonLookup>();
+        RegisterColumnMap<Persons.PersonSearchRow>();
         RegisterColumnMap<Inventory.DocumentLookup>();
         RegisterColumnMap<Inventory.LocationLookup>();
         RegisterColumnMap<Inventory.PhonePoolLookup>();

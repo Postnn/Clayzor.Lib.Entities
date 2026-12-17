@@ -68,8 +68,12 @@ public sealed record PersonSearchQuery
     };
 
     /// <summary>Проверяет и создаёт параметры Dapper без закомментированного лимита.</summary>
-    public DynamicParameters ToParameters()
+    public DynamicParameters ToParameters() => ToParameters(null);
+
+    /// <summary>Создаёт параметры с явным ограничением только для конкретного чтения.</summary>
+    public DynamicParameters ToParameters(int? personSelectTop)
     {
+        if (personSelectTop <= 0) throw new ArgumentOutOfRangeException(nameof(personSelectTop));
         ValidateMask(WhereSearch, 7, nameof(WhereSearch));
         ValidateMask(PersonType, 7, nameof(PersonType));
         ValidateMask(PersonCheck, 3, nameof(PersonCheck));
@@ -105,7 +109,7 @@ public sealed record PersonSearchQuery
         parameters.Add("PersonValidAt", ValidAt?.Date);
         parameters.Add("PersonForSend", ForSend);
         parameters.Add("PersonAdvSearch", AdvancedSearch);
-        parameters.Add("PersonSelectTop", null);
+        parameters.Add("PersonSelectTop", personSelectTop);
         parameters.Add("PersonEmployee", Employee);
         return parameters;
     }
