@@ -99,6 +99,8 @@ public static class DapperColumnMapper
         RegisterColumnMap<Inventory.Equipment>();
         RegisterColumnMap<Inventory.PersonLookup>();
         RegisterColumnMap<Persons.PersonSearchRow>();
+        RegisterColumnMap<Persons.PersonFilterLookup>();
+        RegisterColumnMap<Persons.PersonRegistrationFormat>();
         RegisterColumnMap<Inventory.DocumentLookup>();
         RegisterColumnMap<Inventory.LocationLookup>();
         RegisterColumnMap<Inventory.PhonePoolLookup>();
@@ -145,7 +147,7 @@ public static class DapperColumnMapper
         _initialized = true;
     }
 
-    private static void RegisterColumnMap<T>()
+    internal static void RegisterColumnMap<T>()
     {
         SqlMapper.SetTypeMap(typeof(T), new CustomPropertyTypeMap(
             typeof(T),

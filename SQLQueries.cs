@@ -2143,6 +2143,56 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         ORDER BY __row;
         """;
 
+    /// <summary>Краткие сведения лица для подсказки. Параметр: PersonId.</summary>
+    public const string SELECT_PersonInfo = """
+        SELECT КодЛица AS Id, Кличка AS Name, ТипЛица AS CardType
+        FROM dbo.vwЛица
+        WHERE КодЛица = @PersonId
+        """;
+
+    /// <summary>Контакты лица для краткой подсказки. Параметр: кодЛица.</summary>
+    public const string SP_PersonInfoContacts = "dbo.sp_Лица_Контакты";
+
+    /// <summary>Сотрудник, связанный с физическим лицом. Параметр: PersonId.</summary>
+    public const string SELECT_PersonInfoEmployee = """
+        SELECT TOP (1) КодСотрудника AS Id, Сотрудник AS Name
+        FROM dbo.Сотрудники
+        WHERE КодЛица = @PersonId
+        """;
+
+    /// <summary>Последний проход сотрудника. Параметр: EmployeeId.</summary>
+    public const string SELECT_PersonInfoLastPassage = """
+        SELECT Считыватель AS Reader, ПоследнийПроход AS PassedAt
+        FROM dbo.ПоследнийПроходСотрудников
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
+    /// <summary>Контакты сотрудника для краткой подсказки. Параметры: КодСотрудника, КодТелефоннойСтанцииЗвонящего.</summary>
+    public const string SP_PersonInfoEmployeeContacts = "dbo.sp_Сотрудники_Контакты";
+
+    /// <summary>Признак логотипа лица. Параметр: PersonId.</summary>
+    public const string SELECT_PersonInfoLogotypeCount = """
+        SELECT COUNT(*)
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛица = @PersonId
+        """;
+
+    /// <summary>Последний логотип лица. Параметр: PersonId.</summary>
+    public const string SELECT_PersonInfoLogotype = """
+        SELECT TOP (1) Логотип
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛица = @PersonId
+        ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Формат регистрационных номеров по территории. Параметр: TerritoryId.</summary>
+    public const string SELECT_PersonRegistrationFormat = """
+        SELECT КодТерритории, НазваниеОГРН, НазваниеИНН, НазваниеИНН2, НазваниеОКПО,
+               ФорматОГРН, ДлинаИНН1, ДлинаИНН2, ДлинаОКПО1, ДлинаОКПО2
+        FROM dbo.ФорматНомеровРегистрацииЛиц
+        WHERE КодТерритории = @TerritoryId
+        """;
+
     /// <summary>Бизнес-проекты для дополнительного фильтра. Параметры: Search, LimitPlusOne.</summary>
     public const string SELECT_PersonFilterBusinessProjects = @"
 SELECT TOP (@LimitPlusOne)
