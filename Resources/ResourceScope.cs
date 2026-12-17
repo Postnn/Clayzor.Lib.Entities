@@ -21,6 +21,8 @@ public sealed record ResourceScope
 {
     /// <summary>Корни, объединяемые до ограничения количества строк.</summary>
     public IReadOnlyList<ResourceRoot> Roots { get; private init; } = [];
+    internal string RootXml => string.Concat(Roots.Select(x => FormattableString.Invariant($"<r id='{x.Id}' mode='{x.Mode}'/>")));
+
     /// <summary>Допустимые коды ресурсов.</summary>
     public IReadOnlySet<int>? Ids { get; private init; }
     /// <summary>Только валюты.</summary>

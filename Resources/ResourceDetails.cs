@@ -35,6 +35,8 @@ public sealed record ResourceExtraUnit
     public decimal Equivalent { get; init; }
     /// <summary>Точность дополнительной единицы.</summary>
     public int? Scale { get; init; }
+    /// <summary>Исходный коэффициент БД. До перечитывания новой или изменённой строки отсутствует.</summary>
+    public double? Coefficient { get; init; }
     /// <summary>Масса брутто.</summary>
     public decimal? Gross { get; init; }
 }
@@ -57,7 +59,7 @@ public sealed class ResourceKind
 }
 
 /// <summary>Использование ресурса лицом, однозначно заданное кодом связи.</summary>
-public sealed class ResourceUsage
+public sealed record ResourceUsage
 {
     /// <summary>Код связи.</summary>
     public int Id { get; init; }
