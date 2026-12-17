@@ -116,6 +116,20 @@ public sealed record ResourceResult(IReadOnlyList<ResourceNode> Nodes, IReadOnly
 /// <summary>Чтение справочника без передачи данных авторизации в URL.</summary>
 public static class ResourceSearch
 {
+    /// <summary>Ищет совпадения только в доступной области вызова.</summary>
+    public static async Task<ResourceDuplicate[]> DuplicatesAsync(DbManager db, ResourceQuery query, int exclude,
+        string name, string latin, CancellationToken token)
+    {
+        var parameters = Area(query);
+        parameters.Add("Name", name);
+        parameters.Add("Latin", latin);
+        parameters.Add("Exclude", exclude);
+        var rows = (await db.QueryRequiredAsync<ResourceDuplicate>(SQLQueries.SELECT_ResourceDuplicates, parameters, token)).ToArray();
+        if (rows.Any(x => x.Id == -2)) throw new FormatException("Наименование содержит символы, которые нельзя сохранить в справочнике.");
+        if (rows.Any(x => x.Id <= 0)) throw new FormatException("Один из корней отсутствует или недоступен.");
+        return rows.Where(x => x.Id != exclude && x.Distance is >= 0 and < 3).ToArray();
+    }
+
     private sealed record Setting(string Name, string? Value);
 
     /// <summary>Значения текущего сотрудника с переопределением по CLID.</summary>
@@ -127,17 +141,17 @@ public static class ResourceSearch
         return result;
     }
 
-    private static string Xml(IEnumerable<string> words) =>
+    internal static string Xml(IEnumerable<string> words) =>
         string.Concat(words.Select(w => new XElement("w", w).ToString(SaveOptions.DisableFormatting)));
 
-    private static DynamicParameters Area(ResourceQuery query)
+    internal static DynamicParameters Area(ResourceQuery query)
     {
         var roots = query.Scope.Roots;
         var people = query.Persons.Ids.Distinct().ToArray();
         if (people.Any(id => id <= 0)) throw new FormatException("Некорректный список организаций.");
         return new DynamicParameters(new
         {
-            Roots = string.Concat(roots.Select(x => $"<r id='{x.Id}' mode='{x.Mode}'/>")),
+            Roots = query.Scope.RootXml,
             RootCount = roots.Count,
             People = string.Concat(people.Select(id => $"<p id='{id}'/>")),
             PersonCount = people.Length, query.Persons.Enabled, MatchAll = query.Persons.All, query.Restore
@@ -222,4 +236,17 @@ public static class ResourceSearch
             _ => "Расположение ресурса изменилось. Обновите дерево и повторите действие."
         };
     }
+}
+
+/// <summary>Строка результата проверки дублей по ключу V3.</summary>
+public sealed class ResourceDuplicate
+{
+    /// <summary>Код существующего ресурса.</summary>
+    public int Id { get; init; }
+    /// <summary>Русское название.</summary>
+    public string Name { get; init; } = "";
+    /// <summary>Международное название.</summary>
+    public string LatinName { get; init; } = "";
+    /// <summary>Расстояние Левенштейна от 0 до 2.</summary>
+    public int Distance { get; init; }
 }
