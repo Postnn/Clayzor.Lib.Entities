@@ -6,6 +6,132 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>DS_user. Код сотрудника для совпадающего телефона. Набор колонок зависит от версии процедуры.</summary>
+    internal const string SELECT_ThemeSubscribers = "EXEC dbo.sp_Абоненты_Поиск @Search=@Number";
+
+    /// <summary>DS_user. История либо работающие получатели, ФИО в порядках DsoEmployee.</summary>
+    internal const string SELECT_ThemeEmployees = """
+        DECLARE @phones xml = CONVERT(xml,@EmployeeIds);
+        DECLARE @a varchar(50)=dbo.fn_ReplaceRusLat(@Word1),
+                @b varchar(50)=dbo.fn_ReplaceRusLat(@Word2),
+                @c varchar(50)=dbo.fn_ReplaceRusLat(@Word3);
+        SELECT TOP (@Take) e.КодСотрудника,e.Сотрудник,e.Employee,e.Состояние
+        FROM dbo.Сотрудники e
+        WHERE (@History=1 OR e.Состояние=0)
+          AND (@Id IS NULL OR e.КодСотрудника=@Id)
+          AND (@Count=0 OR e.КодСотрудника=@Code OR
+            EXISTS (SELECT 1 FROM @phones.nodes('/id') phones(n) WHERE n.value('(text())[1]','int')=e.КодСотрудника)
+            OR (@Count=1 AND (CHARINDEX(' '+@a,' '+e.ФамилияRL)>0 OR CHARINDEX(@a,e.LastName)=1
+                OR CHARINDEX(@a,e.ИмяRL)=1 OR CHARINDEX(@a,e.FirstName)=1))
+            OR (@Count=2 AND (
+                (CHARINDEX(' '+@a,' '+e.ФамилияRL)>0 AND CHARINDEX(' '+@b,' '+e.ФамилияRL)>0)
+                OR ((CHARINDEX(@a,e.ФамилияRL)=1 OR CHARINDEX(@a,e.LastName)=1)
+                    AND (CHARINDEX(@b,e.ИмяRL)=1 OR CHARINDEX(@b,e.FirstName)=1))
+                OR ((CHARINDEX(@a,e.ИмяRL)=1 OR CHARINDEX(@a,e.FirstName)=1)
+                    AND (CHARINDEX(@b,e.ФамилияRL)=1 OR CHARINDEX(@b,e.LastName)=1
+                         OR CHARINDEX(@b,e.ОтчествоRL)=1 OR CHARINDEX(@b,e.MiddleName)=1))))
+            OR (@Count=3 AND (
+                ((CHARINDEX(@a,e.ФамилияRL)=1 OR CHARINDEX(@a,e.LastName)=1)
+                  AND (CHARINDEX(@b,e.ИмяRL)=1 OR CHARINDEX(@b,e.FirstName)=1)
+                  AND (CHARINDEX(@c,e.ОтчествоRL)=1 OR CHARINDEX(@c,e.MiddleName)=1))
+                OR ((CHARINDEX(@a,e.ИмяRL)=1 OR CHARINDEX(@a,e.FirstName)=1)
+                  AND (CHARINDEX(@b,e.ОтчествоRL)=1 OR CHARINDEX(@b,e.MiddleName)=1)
+                  AND (CHARINDEX(@c,e.ФамилияRL)=1 OR CHARINDEX(@c,e.LastName)=1)))))
+        ORDER BY CASE WHEN e.КодСотрудника=@Code THEN 0 ELSE 1 END,e.Сотрудник,e.КодСотрудника
+        """;
+
+    /// <summary>Прямые отметки своего каталога на DS_person, без унаследованных прав.</summary>
+    internal const string SELECT_OwnThemeMarks = """
+        SELECT DISTINCT ISNULL(p.КодТемыЛица,0) FROM dbo.ПраваТипыЛиц p
+        JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+        WHERE p.КодСотрудника=@Actor AND p.КодКаталога=@Catalog
+        """;
+
+    /// <summary>Фактические пары для просмотра состава каталога на DS_person.</summary>
+    internal const string SELECT_ThemeMembership = """
+        SELECT DISTINCT p.КодТемыЛица FROM dbo.ТипыЛиц p
+        JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+        JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=p.КодТемыЛица
+        WHERE p.КодКаталога=@Catalog
+        """;
+
+    /// <summary>Личное раскрытие дерева тем на DS_user. Строка клиента приоритетнее общей.</summary>
+    internal const string SELECT_ThemeExpansion = """
+        SELECT TOP (1) Значение FROM dbo.vwНастройки
+        WHERE Параметр='ThemeTreeTemplate' AND КодНастройкиОбщей=0
+          AND КодНастройкиКлиента IN (0,@Client)
+        ORDER BY КодНастройкиКлиента DESC
+        """;
+
+    /// <summary>Запись только раскрытия, для текущего сотрудника через DS_user.</summary>
+    internal const string INSERT_ThemeExpansion = """
+        INSERT dbo.vwНастройки (КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение)
+        VALUES (@Client,0,'ThemeTreeTemplate',@Value)
+        """;
+
+    // Поиск по префиксам всех слов. CHARINDEX сохраняет буквальный смысл %, _ и скобок.
+    private const string PersonLookupFilter = """
+        SELECT TOP (@Take) Id, Name
+        FROM Choices
+        WHERE (@Id IS NULL OR Id = @Id)
+          AND (Id = @Code OR NOT EXISTS (
+              SELECT 1 FROM @terms.nodes('/w') words(n)
+              WHERE CHARINDEX(N' ' + n.value('(text())[1]', 'nvarchar(256)'), N' ' + Name) = 0))
+        ORDER BY CASE WHEN Id = @Code THEN 0 WHEN Id = 0 THEN 1 ELSE 2 END, Name, Id
+        """;
+
+    /// <summary>DS_person. Поиск каталогов и разрешение ID только в видимом наборе.</summary>
+    internal const string SELECT_PersonCatalogChoices = """
+        DECLARE @terms xml = CONVERT(xml,@Words);
+        WITH Choices AS (
+            SELECT КодКаталога AS Id, Каталог AS Name FROM dbo.vwКаталоги
+            UNION ALL SELECT 0, N'Все каталоги' WHERE @IncludeAll=1
+        )
+        """ + " " + PersonLookupFilter;
+
+    /// <summary>DS_person. Контекст каталога одинаков для подсказок и загрузки темы по ID.</summary>
+    internal const string SELECT_PersonThemeChoices = """
+        DECLARE @terms xml = CONVERT(xml,@Words);
+        WITH Choices AS (
+            SELECT t.КодТемыЛица AS Id, t.ТемаЛица AS Name FROM dbo.vwТемыЛиц t
+            WHERE @Catalog IS NULL OR EXISTS (
+                SELECT 1 FROM dbo.ТипыЛиц p JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+                WHERE p.КодКаталога=@Catalog AND p.КодТемыЛица=t.КодТемыЛица)
+            UNION ALL SELECT 0, N'Все типы' WHERE @IncludeAll=1 AND
+                (@Catalog IS NULL OR EXISTS (SELECT 1 FROM dbo.vwКаталоги WHERE КодКаталога=@Catalog))
+        )
+        """ + " " + PersonLookupFilter;
+
+    // Пара определяется КодТипаЛица, а не подписью или одним КодТемыЛица.
+    private const string VisiblePersonTypes = """
+        FROM dbo.vwТипыЛицСотрудника p
+        JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=p.КодТемыЛица
+        JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+        WHERE (@Catalog IS NULL OR p.КодКаталога=@Catalog)
+        """;
+
+    /// <summary>DS_person. Подпись типа для DsoTypes и проверка ID в текущем каталоге.</summary>
+    internal const string SELECT_PersonTypeChoices = """
+        SELECT TOP (@Take) p.КодТипаЛица AS Id, c.Каталог + '/' + t.ТемаЛица AS Name
+        """ + " " + VisiblePersonTypes + """
+         AND (@Id IS NULL OR p.КодТипаЛица=@Id)
+         AND (@Text=N'' OR p.КодТипаЛица=@Code OR (@Code IS NULL AND
+              Инвентаризация.dbo.fn_ReplaceRusLat(c.Каталог + '/' + t.ТемаЛица)
+                LIKE Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(@Text)) + '%'))
+        ORDER BY c.Каталог,t.ТемаЛица,p.КодТипаЛица
+        """;
+
+    /// <summary>DS_person. Список каталога или разрешённые пары досье по явно переданным темам.</summary>
+    internal const string SELECT_AvailablePersonTypes = """
+        DECLARE @themes xml = CONVERT(xml,@ThemeIds);
+        SELECT p.КодТипаЛица AS Id, p.КодКаталога AS CatalogId, p.КодТемыЛица AS ThemeId,
+               c.Каталог AS CatalogName, t.ТемаЛица AS ThemeName
+        """ + " " + VisiblePersonTypes + """
+         AND (@ThemeIds IS NULL OR EXISTS (SELECT 1 FROM @themes.nodes('/id') ids(n)
+                                          WHERE n.value('(text())[1]','int')=p.КодТемыЛица))
+        ORDER BY t.ТемаЛица,c.Каталог,p.КодТипаЛица
+        """;
+
     /// <summary>DS_person. Видимый каталог для точного ограничения дерева типов лиц.</summary>
     internal const string SELECT_PersonThemeCatalog = """
         SELECT Каталог FROM dbo.vwКаталоги WHERE КодКаталога = @CatalogId
