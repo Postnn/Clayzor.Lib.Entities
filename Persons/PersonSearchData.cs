@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations.Schema;
-using System.Globalization;
 using Clayzor.Lib.DALC;
+using Dapper;
 
 namespace Clayzor.Lib.Entities.Persons;
 
@@ -20,23 +20,50 @@ public sealed class PersonSearchRow
     public string? Inn { get; set; }
 }
 
-/// <summary>Ограниченная страница результата поиска.</summary>
-public sealed record PersonSearchDataResult(IReadOnlyList<PersonSearchRow> Rows, bool HasMore);
+/// <summary>Колонка сортировки результата поиска.</summary>
+public enum PersonSearchSortField
+{
+    /// <summary>Псевдоним.</summary>
+    Nickname,
+    /// <summary>ИНН.</summary>
+    Inn
+}
 
-/// <summary>Читает страницу поиска лиц через основное подключение DS_person.</summary>
+/// <summary>Параметры одной страницы результата поиска.</summary>
+public sealed record PersonSearchPageRequest(int PageNumber, int PageSize,
+    PersonSearchSortField SortField, bool Descending);
+
+/// <summary>Страница и общее число строк результата поиска.</summary>
+public sealed record PersonSearchDataResult(IReadOnlyList<PersonSearchRow> Rows, int TotalCount);
+
+/// <summary>Читает страницы поиска лиц через основное подключение DS_person.</summary>
 public static class PersonSearchData
 {
-    /// <summary>Выполняет штатную процедуру один раз и возвращает устойчиво упорядоченную страницу.</summary>
+    /// <summary>Возвращает запрошенную страницу и общее число строк без ограничения PersonSelectTop.</summary>
     public static async Task<PersonSearchDataResult> SearchAsync(DbManager db, PersonSearchQuery query,
-        int pageSize, CancellationToken cancellationToken = default)
+        PersonSearchPageRequest request, CancellationToken cancellationToken = default)
     {
-        if (pageSize <= 0) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        if (request.PageNumber <= 0) throw new ArgumentOutOfRangeException(nameof(request.PageNumber));
+        if (request.PageSize <= 0) throw new ArgumentOutOfRangeException(nameof(request.PageSize));
         cancellationToken.ThrowIfCancellationRequested();
-        var rows = await db.QueryRequiredStoredProcAsync<PersonSearchRow>(SQLQueries.SP_Лица_Поиск,
-            query.ToParameters(checked(pageSize + 1)), cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        var ordered = rows.OrderBy(row => row.Name, StringComparer.Create(CultureInfo.CurrentCulture, false))
-            .ThenBy(row => row.Id).ToArray();
-        return new(ordered.Take(pageSize).ToArray(), ordered.Length > pageSize);
+        var direction = request.Descending ? "DESC" : "ASC";
+        var orderBy = request.SortField switch
+        {
+            PersonSearchSortField.Nickname => $"Кличка {direction}, КодЛица ASC",
+            PersonSearchSortField.Inn => $"ИНН {direction}, КодЛица ASC",
+            _ => throw new ArgumentOutOfRangeException(nameof(request.SortField))
+        };
+        var parameters = query.ToParameters();
+        parameters.Add("__start", checked((request.PageNumber - 1) * request.PageSize + 1));
+        parameters.Add("__end", checked(request.PageNumber * request.PageSize));
+        var sql = string.Format(SQLQueries.EXEC_PersonSearchPage, orderBy);
+        return await db.RunDbAsync(async connection =>
+        {
+            using var result = await connection.QueryMultipleAsync(new CommandDefinition(
+                sql, parameters, cancellationToken: cancellationToken));
+            var total = await result.ReadSingleAsync<int>();
+            var rows = (await result.ReadAsync<PersonSearchRow>()).AsList();
+            return new PersonSearchDataResult(rows, total);
+        });
     }
 }

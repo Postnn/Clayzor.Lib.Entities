@@ -2015,6 +2015,48 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Поиск лиц в базе справочников.</summary>
     public const string SP_Лица_Поиск = "dbo.sp_Лица_Поиск";
 
+    /// <summary>Полный поиск лиц с подсчётом и страницей на SQL Server. Параметр {0}: разрешённый ORDER BY.</summary>
+    public const string EXEC_PersonSearchPage = """
+        CREATE TABLE #PersonSearch (
+            КодЛица int NOT NULL, -- идентификатор лица
+            Кличка nvarchar(1000) NULL, -- псевдоним лица
+            ИНН nvarchar(50) NULL -- ИНН лица
+        );
+        INSERT INTO #PersonSearch (КодЛица, Кличка, ИНН)
+        EXEC dbo.sp_Лица_Поиск
+            @Search = @Search,
+            @PersonWhereSearch = @PersonWhereSearch,
+            @PersonHowSearch = @PersonHowSearch,
+            @PersonType = @PersonType,
+            @PersonBProject = @PersonBProject,
+            @PersonSubBProject = @PersonSubBProject,
+            @PersonAllBProject = @PersonAllBProject,
+            @PersonCheck = @PersonCheck,
+            @PersonOPForma = @PersonOPForma,
+            @PersonThemes = @PersonThemes,
+            @PersonUsers = @PersonUsers,
+            @PersonSubThemes = @PersonSubThemes,
+            @PersonArea = @PersonArea,
+            @PersonTUnion = @PersonTUnion,
+            @PersonLink = @PersonLink,
+            @PersonLinkType = @PersonLinkType,
+            @PersonLinkValidAt = @PersonLinkValidAt,
+            @PersonSignType = @PersonSignType,
+            @PersonValidAt = @PersonValidAt,
+            @PersonForSend = @PersonForSend,
+            @PersonAdvSearch = @PersonAdvSearch,
+            @PersonSelectTop = @PersonSelectTop,
+            @PersonEmployee = @PersonEmployee;
+        SELECT COUNT(*) FROM #PersonSearch; -- общее число совпадений
+        SELECT КодЛица, Кличка, ИНН FROM (
+            SELECT КодЛица, Кличка, ИНН,
+                   ROW_NUMBER() OVER (ORDER BY {0}) AS __row
+            FROM #PersonSearch
+        ) ranked
+        WHERE __row BETWEEN @__start AND @__end
+        ORDER BY __row;
+        """;
+
     /// <summary>Бизнес-проекты для дополнительного фильтра. Параметры: Search, LimitPlusOne.</summary>
     public const string SELECT_PersonFilterBusinessProjects = @"
 SELECT TOP (@LimitPlusOne)
