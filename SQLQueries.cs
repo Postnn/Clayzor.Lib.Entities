@@ -106,6 +106,16 @@ public static class SQLQueries
     /// <summary>Области, в которых исполнитель может управлять назначениями.</summary>
     internal const string SELECT_ManageableThemeScopes = ManageableThemeScopes;
 
+    /// <summary>Передача права требует собственного делегирования на всю выбранную область.</summary>
+    internal const string SELECT_CanDelegateTheme = """
+        SELECT CAST(CASE WHEN EXISTS (
+            SELECT 1 FROM dbo.ПраваТипыЛиц r
+            WHERE r.КодСотрудника=@Actor AND r.МожетДаватьПрава=1
+              AND (r.КодКаталога IS NULL OR r.КодКаталога=@Catalog)
+              AND (r.КодТемыЛица IS NULL OR r.КодТемыЛица=@Theme)
+        ) THEN 1 ELSE 0 END AS bit)
+        """;
+
     /// <summary>DS_person. Атомарное изменение только подтверждённых прямых прав одного получателя.</summary>
     internal static readonly string SAVE_ThemeGrants = $$"""
         SET XACT_ABORT ON;
@@ -135,6 +145,11 @@ public static class SQLQueries
           INSERT @scope {{ManageableThemeScopes}};
           IF EXISTS (SELECT Catalog,Theme FROM @diff EXCEPT SELECT Catalog,Theme FROM @scope)
              OR EXISTS (SELECT 1 FROM @diff WHERE Flag NOT IN(-1,0,1) OR Catalog+CONVERT(bigint,Theme)=0)
+             OR EXISTS (SELECT 1 FROM @diff d WHERE d.Flag=1 AND NOT EXISTS (
+                     SELECT 1 FROM dbo.ПраваТипыЛиц r WITH (HOLDLOCK)
+                     WHERE r.КодСотрудника=@Actor AND r.МожетДаватьПрава=1
+                       AND (r.КодКаталога IS NULL OR r.КодКаталога=d.Catalog)
+                       AND (r.КодТемыЛица IS NULL OR r.КодТемыЛица=d.Theme)))
              OR EXISTS (SELECT 1 FROM @live l JOIN @diff d ON l.Catalog=d.Catalog AND l.Theme=d.Theme
                  WHERE l.Flag=1 AND d.Flag<>1 AND NOT EXISTS (
                      SELECT 1 FROM dbo.ПраваТипыЛиц r WITH(UPDLOCK,HOLDLOCK)

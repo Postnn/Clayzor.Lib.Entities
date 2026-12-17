@@ -57,6 +57,14 @@ public sealed class ThemeGrants
         return items.Select(x => new GrantScope(x.Catalog,x.Theme)).ToHashSet();
     }
 
+    /// <summary>Отдельно проверяет полномочие передать право делегирования получателю.</summary>
+    public static async Task<bool> CanDelegateAsync(DbManager persons, Employee actor, GrantScope scope, CancellationToken token)
+    {
+        if (actor.Id <= 0 || scope == default || scope.Catalog < 0 || scope.Theme < 0) return false;
+        return (await persons.QueryRequiredAsync<bool>(SQLQueries.SELECT_CanDelegateTheme,
+            new { Actor = actor.Id, scope.Catalog, scope.Theme }, token)).Single();
+    }
+
     /// <summary>Снимок на начало редактирования, отдельный для каждого сотрудника.</summary>
     public static async Task<ThemeGrants> LoadAsync(DbManager persons, Employee actor, int target, CancellationToken token)
     {
