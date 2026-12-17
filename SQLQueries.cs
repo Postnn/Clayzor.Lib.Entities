@@ -6,6 +6,100 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>Снимок прямых прав получателя для проверки версии. Не передавать браузеру.</summary>
+    internal const string SELECT_ThemeGrantSnapshot = """
+        SELECT КодПраваТипыЛиц Id, ISNULL(КодКаталога,0) Catalog, ISNULL(КодТемыЛица,0) Theme,
+               CONVERT(int,МожетДаватьПрава) Flag, Изменил Editor, Изменено Stamp
+        FROM dbo.ПраваТипыЛиц WHERE КодСотрудника=@Target
+        ORDER BY КодПраваТипыЛиц
+        """;
+
+    // 0 в технической проекции означает SQL NULL. Выдача по одной паре не разрешает расширение области.
+    private const string ManageableThemeScopes = """
+        SELECT DISTINCT p.КодКаталога Catalog,p.КодТемыЛица Theme
+        FROM dbo.ТипыЛиц p
+        JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+        JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=p.КодТемыЛица
+        WHERE EXISTS (SELECT 1 FROM dbo.vwТемыЛиц_Администрирование a
+                      WHERE a.КодКаталога=p.КодКаталога AND a.КодТемыЛица=p.КодТемыЛица)
+           OR EXISTS (SELECT 1 FROM dbo.ПраваТипыЛиц d WHERE d.КодСотрудника=@Actor
+                      AND d.КодКаталога=p.КодКаталога AND d.КодТемыЛица IS NULL AND d.МожетДаватьПрава=1)
+        UNION
+        SELECT d.КодКаталога,0 FROM dbo.ПраваТипыЛиц d JOIN dbo.vwКаталоги c ON c.КодКаталога=d.КодКаталога
+        WHERE d.КодСотрудника=@Actor AND d.КодТемыЛица IS NULL AND d.МожетДаватьПрава=1
+        UNION
+        SELECT 0,d.КодТемыЛица FROM dbo.ПраваТипыЛиц d JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=d.КодТемыЛица
+        WHERE d.КодСотрудника=@Actor AND d.КодКаталога IS NULL AND d.МожетДаватьПрава=1
+        """;
+
+    /// <summary>Области, в которых исполнитель может управлять назначениями.</summary>
+    internal const string SELECT_ManageableThemeScopes = ManageableThemeScopes;
+
+    /// <summary>DS_person. Атомарное изменение только подтверждённых прямых прав одного получателя.</summary>
+    internal static readonly string SAVE_ThemeGrants = $$"""
+        SET XACT_ABORT ON;
+        DECLARE @xml xml=CONVERT(xml,@Payload);
+        DECLARE @before TABLE(Id int PRIMARY KEY,Catalog int,Theme int,Flag int,Editor int,Stamp datetime);
+        DECLARE @live TABLE(Id int PRIMARY KEY,Catalog int,Theme int,Flag int,Editor int,Stamp datetime);
+        DECLARE @diff TABLE(Catalog int,Theme int,Flag int,PRIMARY KEY(Catalog,Theme));
+        INSERT @before SELECT n.value('@id','int'),n.value('@c','int'),n.value('@t','int'),
+            n.value('@f','int'),n.value('@e','int'),CONVERT(datetime,n.value('@s','varchar(23)'),126)
+            FROM @xml.nodes('/grants/old') x(n);
+        INSERT @diff SELECT n.value('@c','int'),n.value('@t','int'),n.value('@f','int')
+            FROM @xml.nodes('/grants/change') x(n);
+        BEGIN TRY
+          BEGIN TRANSACTION;
+          -- Сериализуем пересекающиеся изменения обеих осей по получателю, включая пустой диапазон.
+          INSERT @live SELECT КодПраваТипыЛиц,ISNULL(КодКаталога,0),ISNULL(КодТемыЛица,0),
+            МожетДаватьПрава,Изменил,Изменено FROM dbo.ПраваТипыЛиц WITH(UPDLOCK,HOLDLOCK)
+            WHERE КодСотрудника=@Target;
+          IF @Target=@Actor OR @Target<=0 OR @Actor<=0
+            OR EXISTS(SELECT * FROM @live EXCEPT SELECT * FROM @before)
+            OR EXISTS(SELECT * FROM @before EXCEPT SELECT * FROM @live)
+          BEGIN ROLLBACK; SELECT 0; RETURN; END;
+          DECLARE @scope TABLE(Catalog int,Theme int,PRIMARY KEY(Catalog,Theme));
+          DECLARE @locks int;
+          SELECT @locks=COUNT(*) FROM dbo.ПраваТипыЛиц WITH(UPDLOCK,HOLDLOCK) WHERE КодСотрудника=@Actor;
+          SELECT @locks=COUNT(*) FROM dbo.ТипыЛиц WITH(HOLDLOCK);
+          INSERT @scope {{ManageableThemeScopes}};
+          IF EXISTS (SELECT Catalog,Theme FROM @diff EXCEPT SELECT Catalog,Theme FROM @scope)
+             OR EXISTS (SELECT 1 FROM @diff WHERE Flag NOT IN(-1,0,1) OR Catalog+CONVERT(bigint,Theme)=0)
+             OR EXISTS (SELECT 1 FROM @live l JOIN @diff d ON l.Catalog=d.Catalog AND l.Theme=d.Theme
+                 WHERE l.Flag=1 AND d.Flag<>1 AND NOT EXISTS (
+                     SELECT 1 FROM dbo.ПраваТипыЛиц r WITH(UPDLOCK,HOLDLOCK)
+                     WHERE r.КодСотрудника<>@Target AND r.МожетДаватьПрава=1
+                       AND ISNULL(r.КодКаталога,0)=l.Catalog AND ISNULL(r.КодТемыЛица,0)=l.Theme))
+          BEGIN ROLLBACK; SELECT 0; RETURN; END;
+          DELETE r FROM dbo.ПраваТипыЛиц r JOIN @live l ON l.Id=r.КодПраваТипыЛиц
+            JOIN @diff d ON l.Catalog=d.Catalog AND l.Theme=d.Theme
+            WHERE r.КодСотрудника=@Target AND d.Flag=-1;
+          UPDATE r SET МожетДаватьПрава=d.Flag,Изменил=@Actor,Изменено=GETUTCDATE()
+            FROM dbo.ПраваТипыЛиц r JOIN @live l ON l.Id=r.КодПраваТипыЛиц
+            JOIN @diff d ON l.Catalog=d.Catalog AND l.Theme=d.Theme
+            WHERE r.КодСотрудника=@Target AND d.Flag>=0 AND l.Flag<>d.Flag;
+          INSERT dbo.ПраваТипыЛиц(КодСотрудника,КодКаталога,КодТемыЛица,МожетДаватьПрава,Изменил,Изменено)
+            SELECT @Target,NULLIF(d.Catalog,0),NULLIF(d.Theme,0),d.Flag,@Actor,GETUTCDATE()
+            FROM @diff d WHERE d.Flag>=0 AND NOT EXISTS (
+                SELECT 1 FROM @live l WHERE l.Catalog=d.Catalog AND l.Theme=d.Theme);
+          DECLARE @after TABLE(Id int PRIMARY KEY,Catalog int,Theme int,Flag int,Editor int,Stamp datetime);
+          INSERT @after SELECT КодПраваТипыЛиц,ISNULL(КодКаталога,0),ISNULL(КодТемыЛица,0),
+            МожетДаватьПрава,Изменил,Изменено FROM dbo.ПраваТипыЛиц WHERE КодСотрудника=@Target;
+          IF EXISTS (SELECT l.* FROM @live l WHERE NOT EXISTS (
+             SELECT 1 FROM @diff d WHERE d.Catalog=l.Catalog AND d.Theme=l.Theme) EXCEPT SELECT * FROM @after)
+             OR EXISTS (SELECT Catalog,Theme,Flag FROM @diff WHERE Flag>=0 EXCEPT SELECT Catalog,Theme,Flag FROM @after)
+             OR EXISTS (SELECT 1 FROM @after a JOIN @diff d ON a.Catalog=d.Catalog AND a.Theme=d.Theme WHERE d.Flag=-1)
+             OR (SELECT COUNT(*) FROM @after)<>(SELECT COUNT(*) FROM @live l WHERE NOT EXISTS (
+                SELECT 1 FROM @diff d WHERE d.Catalog=l.Catalog AND d.Theme=l.Theme))+(SELECT COUNT(*) FROM @diff WHERE Flag>=0)
+          BEGIN ROLLBACK; SELECT 0; RETURN; END;
+          COMMIT; SELECT 1;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT>0 ROLLBACK;
+          DECLARE @message nvarchar(2048)=ERROR_MESSAGE();
+          RAISERROR(N'%s',16,1,@message);
+        END CATCH;
+        """;
+
     /// <summary>DS_user. Код сотрудника для совпадающего телефона. Набор колонок зависит от версии процедуры.</summary>
     internal const string SELECT_ThemeSubscribers = "EXEC dbo.sp_Абоненты_Поиск @Search=@Number";
 
@@ -15,9 +109,20 @@ public static class SQLQueries
         DECLARE @a varchar(50)=dbo.fn_ReplaceRusLat(@Word1),
                 @b varchar(50)=dbo.fn_ReplaceRusLat(@Word2),
                 @c varchar(50)=dbo.fn_ReplaceRusLat(@Word3);
-        SELECT TOP (@Take) e.КодСотрудника,e.Сотрудник,e.Employee,e.Состояние
+        -- Однофамильцев различаем и при разрешении одного ID, до ограничения выдачи.
+        SELECT TOP (@Take) e.КодСотрудника,
+          e.Сотрудник + CASE WHEN e.Дополнение<>'' THEN ' ('+e.Дополнение+')' ELSE '' END
+            + CASE WHEN EXISTS (SELECT 1 FROM dbo.Сотрудники other
+                         WHERE other.Сотрудник=e.Сотрудник AND other.КодСотрудника<>e.КодСотрудника
+                           AND (@History=1 OR (other.Состояние=0 AND other.AccountDisabled=0
+                               AND NULLIF(LTRIM(RTRIM(other.Login)),'') IS NOT NULL AND DATALENGTH(other.SID)>0
+                               AND (other.AccountExpires IS NULL OR other.AccountExpires>GETUTCDATE()))))
+                   THEN ' (№ '+CONVERT(varchar(11),e.КодСотрудника)+')' ELSE '' END AS Сотрудник,
+          e.Employee,e.Состояние
         FROM dbo.Сотрудники e
-        WHERE (@History=1 OR e.Состояние=0)
+        WHERE (@History=1 OR (e.Состояние=0 AND e.AccountDisabled=0
+               AND NULLIF(LTRIM(RTRIM(e.Login)),'') IS NOT NULL AND DATALENGTH(e.SID)>0
+               AND (e.AccountExpires IS NULL OR e.AccountExpires>GETUTCDATE())))
           AND (@Id IS NULL OR e.КодСотрудника=@Id)
           AND (@Count=0 OR e.КодСотрудника=@Code OR
             EXISTS (SELECT 1 FROM @phones.nodes('/id') phones(n) WHERE n.value('(text())[1]','int')=e.КодСотрудника)
@@ -38,6 +143,40 @@ public static class SQLQueries
                   AND (CHARINDEX(@b,e.ОтчествоRL)=1 OR CHARINDEX(@b,e.MiddleName)=1)
                   AND (CHARINDEX(@c,e.ФамилияRL)=1 OR CHARINDEX(@c,e.LastName)=1)))))
         ORDER BY CASE WHEN e.КодСотрудника=@Code THEN 0 ELSE 1 END,e.Сотрудник,e.КодСотрудника
+        """;
+
+    /// <summary>DS_person. Видимые назначения и признаки пересечения с выбранной темой и каталогом.</summary>
+    internal const string SELECT_ThemeAssignments = """
+        SELECT p.КодПраваТипыЛиц Id,p.КодСотрудника EmployeeId,p.КодКаталога CatalogId,p.КодТемыЛица ThemeId,
+          CASE WHEN @Russian=1 THEN s.Сотрудник + CASE WHEN s.Дополнение<>'' THEN ' ('+s.Дополнение+')' ELSE '' END
+               ELSE s.Employee + CASE WHEN s.Addition<>'' THEN ' ('+s.Addition+')' ELSE '' END END EmployeeName,
+          CAST(p.МожетДаватьПрава AS bit) Responsible,c.Каталог CatalogName,t.ТемаЛица ThemeName,
+          CASE WHEN p.Изменил=0 THEN N'Автор не указан'
+               WHEN @Russian=1 THEN a.Сотрудник + CASE WHEN a.Дополнение<>'' THEN ' ('+a.Дополнение+')' ELSE '' END
+               ELSE a.Employee + CASE WHEN a.Addition<>'' THEN ' ('+a.Addition+')' ELSE '' END END Author,
+          p.Изменено Edited,
+          CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.ТипыЛиц k WHERE k.КодКаталога=@Catalog AND k.КодТемыЛица=p.КодТемыЛица)
+            THEN 1 ELSE 0 END AS bit) InSelectedCatalog,
+          CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.ТипыЛиц k WHERE k.КодКаталога=p.КодКаталога AND k.КодТемыЛица=@Theme)
+            THEN 1 ELSE 0 END AS bit) HasSelectedTheme,
+          CAST(CASE WHEN t.L<=ch.L AND t.R>=ch.R THEN 1 ELSE 0 END AS bit) Ancestor
+        FROM dbo.ПраваТипыЛиц p
+        JOIN Инвентаризация.dbo.Сотрудники s ON s.КодСотрудника=p.КодСотрудника
+        LEFT JOIN Инвентаризация.dbo.Сотрудники a ON a.КодСотрудника=p.Изменил
+        LEFT JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
+        LEFT JOIN dbo.vwТемыЛиц t ON t.КодТемыЛица=p.КодТемыЛица
+        LEFT JOIN dbo.vwТемыЛиц ch ON ch.КодТемыЛица=@Theme
+        WHERE (@Employee IS NULL OR p.КодСотрудника=@Employee)
+          AND (@Catalog IS NULL OR p.КодКаталога=@Catalog OR p.КодКаталога IS NULL)
+          AND (@Catalog IS NULL OR @Catalog=0 OR EXISTS (SELECT 1 FROM dbo.vwКаталоги WHERE КодКаталога=@Catalog))
+          AND (@Theme IS NULL OR @Theme=0 OR ch.КодТемыЛица IS NOT NULL)
+          AND (p.КодСотрудника=@Actor OR (a.КодСотрудника IS NOT NULL
+            AND (p.КодКаталога IS NULL OR c.КодКаталога IS NOT NULL)
+            AND (p.КодТемыЛица IS NULL OR t.КодТемыЛица IS NOT NULL)
+            AND (EXISTS (SELECT 1 FROM dbo.vwТемыЛиц_Администрирование v
+                  WHERE v.КодТемыЛица=p.КодТемыЛица AND v.КодКаталога=p.КодКаталога)
+                OR EXISTS (SELECT 1 FROM dbo.ПраваТипыЛиц own WHERE own.КодСотрудника=@Actor
+                    AND own.КодКаталога=p.КодКаталога AND own.КодТемыЛица IS NULL AND own.МожетДаватьПрава=1))))
         """;
 
     /// <summary>Прямые отметки своего каталога на DS_person, без унаследованных прав.</summary>
@@ -97,7 +236,7 @@ public static class SQLQueries
             WHERE @Catalog IS NULL OR EXISTS (
                 SELECT 1 FROM dbo.ТипыЛиц p JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
                 WHERE p.КодКаталога=@Catalog AND p.КодТемыЛица=t.КодТемыЛица)
-            UNION ALL SELECT 0, N'Все типы' WHERE @IncludeAll=1 AND
+            UNION ALL SELECT 0, N'Все темы' WHERE @IncludeAll=1 AND
                 (@Catalog IS NULL OR EXISTS (SELECT 1 FROM dbo.vwКаталоги WHERE КодКаталога=@Catalog))
         )
         """ + " " + PersonLookupFilter;
@@ -109,6 +248,15 @@ public static class SQLQueries
         JOIN dbo.vwКаталоги c ON c.КодКаталога=p.КодКаталога
         WHERE (@Catalog IS NULL OR p.КодКаталога=@Catalog)
         """;
+
+    /// <summary>Ключи строк одноимённой колонки списков F02/F03 по условию ClayGrid.</summary>
+    internal static string PersonListKeys(bool types, string predicate)
+    {
+        var source = types
+            ? "SELECT p.КодТипаЛица AS Id, t.ТемаЛица AS Name " + VisiblePersonTypes
+            : "SELECT КодКаталога AS Id, Каталог AS Name FROM dbo.vwКаталоги";
+        return $"SELECT Id FROM ({source}) AS visible WHERE {predicate}";
+    }
 
     /// <summary>DS_person. Подпись типа для DsoTypes и проверка ID в текущем каталоге.</summary>
     internal const string SELECT_PersonTypeChoices = """

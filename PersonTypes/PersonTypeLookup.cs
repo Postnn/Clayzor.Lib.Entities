@@ -102,6 +102,23 @@ public sealed class PersonTypeLookup(DbManager db)
         return rows.ToArray();
     }
 
+    /// <summary>Применяет выражение ClayCompositeSqlBuilder к доступному списку до пагинации.</summary>
+    public async Task<HashSet<int>> FilterKeysAsync(bool types, CatalogKey? catalog, string predicate,
+        Dapper.DynamicParameters parameters, CancellationToken token)
+    {
+        if (types && (catalog == null || catalog.Value.Value <= 0)) return [];
+        if (types) parameters.Add("Catalog", catalog!.Value.Value);
+        return (await db.QueryRequiredAsync<int>(SQLQueries.PersonListKeys(types, predicate), parameters, token)).ToHashSet();
+    }
+
+    /// <summary>Подпись видимой темы. Ошибки чтения передаются вызывающему коду.</summary>
+    public async Task<string> CaptionAsync(ThemeKey theme, CancellationToken token = default)
+    {
+        if (theme.Value <= 0) return "";
+        var rows = await FindAsync(PersonLookupKind.Theme, null, false, "", theme.Value, 2, token);
+        return rows.SingleOrDefault(x => x.Id == theme.Value)?.Name ?? "";
+    }
+
     /// <summary>Все разрешённые пары конкретного каталога. Пустой каталог не расширяет поиск.</summary>
     public Task<AvailablePersonType[]> InCatalogAsync(CatalogKey catalog, CancellationToken token = default) =>
         catalog.Value > 0 ? ListAsync(catalog.Value, null, token) : Task.FromResult(Array.Empty<AvailablePersonType>());
