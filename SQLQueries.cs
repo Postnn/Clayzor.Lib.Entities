@@ -2160,6 +2160,15 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         WHERE КодЛица = @PersonId
         """;
 
+    /// <summary>Сотрудник и связанное лицо для входа в досье. Параметр: EmployeeId.</summary>
+    public const string SELECT_PersonDossierEmployee = """
+        SELECT TOP (1) КодСотрудника AS Id, -- идентификатор сотрудника
+               Сотрудник AS Name, -- отображаемое имя
+               КодЛица AS PersonId -- связанное лицо либо NULL
+        FROM dbo.Сотрудники
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
     /// <summary>Последний проход сотрудника. Параметр: EmployeeId.</summary>
     public const string SELECT_PersonInfoLastPassage = """
         SELECT Считыватель AS Reader, ПоследнийПроход AS PassedAt
