@@ -40,6 +40,9 @@ public sealed class EmployeePhotoAlbum
     public bool IsGroup { get; set; }
     /// <summary>Область записи оригиналов.</summary>
     public bool OriginalAllowed { get; set; }
+    /// <summary>Можно открыть редактор оригинала и отправить файл на сохранение.</summary>
+    public bool CanUploadOriginal => CanAdd && !IsGroup && OriginalAllowed;
+
     /// <summary>Область записи миниатюр.</summary>
     public bool MiniAllowed { get; set; }
 
@@ -64,7 +67,7 @@ public sealed class EmployeePhotoAlbum
     public static async Task AddAsync(DbManager db, string? login, int id, DateTime taken, byte[] bytes)
     {
         if (await Employee.GetCurrentAsync(db, login) == null ||
-            await ReadAsync(db, id) is not { IsGroup: false, CanAdd: true, OriginalAllowed: true })
+            await ReadAsync(db, id) is not { CanUploadOriginal: true })
             throw new UnauthorizedAccessException("Нет прав на добавление фотографии сотрудника.");
         await db.ExecuteAsync(SQLQueries.SP_EmployeePhotoInsert,
             new { КодСотрудника = id, ДатаФотографирования = taken.Date, Фотография = bytes });
