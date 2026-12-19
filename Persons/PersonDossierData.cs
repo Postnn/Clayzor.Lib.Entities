@@ -69,7 +69,7 @@ public sealed record PersonDossierSectionData(PersonDossierSection Definition, I
 
 /// <summary>Согласованный снимок секций лица и его прав.</summary>
 public sealed record PersonDossierSnapshot(int PersonId, int DateOld, PersonAccessSnapshot Access,
-    IReadOnlyList<PersonDossierSectionData> Sections);
+    IReadOnlyList<PersonDossierSectionData> Sections, bool Found = true);
 
 /// <summary>Загружает секции досье без общего кэша пользователей.</summary>
 public static class PersonDossierData
@@ -85,8 +85,9 @@ public static class PersonDossierData
         int dateOld, int? sectionId = null, CancellationToken cancellationToken = default)
     {
         if (dateOld is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(dateOld));
-        var access = await PersonAccessData.ReadSnapshotAsync(persons, personId, cancellationToken)
-            ?? throw new InvalidOperationException("Лицо не найдено.");
+        var access = await PersonAccessData.ReadSnapshotAsync(persons, personId, cancellationToken);
+        if (access is null)
+            return new(personId, dateOld, new(personId, PersonAccessLevel.None, false), [], false);
         if (access.Level == PersonAccessLevel.None) return new(personId, dateOld, access, []);
         var definitions = (await persons.QueryRequiredAsync<PersonDossierSection>(SQLQueries.SELECT_PersonDossierSections,
                 new { PersonType = personType }, cancellationToken))

@@ -51,14 +51,17 @@ public static class PersonDossierMenuData
     {
         var rows = await persons.QueryRequiredStoredProcAsync<PersonMenuItem>(SQLQueries.SP_PersonDossierMenu,
             new { КодЛица = personId, ТипЛица = personType }, cancellationToken);
-        return rows.Where(item => Allowed(item.RolesAccess, currentUser)).OrderBy(item => item.Id).ToArray();
+        return rows.Where(item => Allows(item, currentUser, personId)).OrderBy(item => item.Id).ToArray();
     }
 
-    private static bool Allowed(string? roles, Employee currentUser)
+    /// <summary>Проверяет пункт по ролям в глобальной области или для текущего лица.</summary>
+    public static bool Allows(PersonMenuItem item, Employee currentUser, int personId)
     {
+        var roles = item.RolesAccess;
         if (string.IsNullOrWhiteSpace(roles)) return true;
-        var ids = roles.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Select(value => int.TryParse(value, out var id) ? id : 0).Where(id => id > 0).ToArray();
-        return ids.Length > 0 && ids.Any(id => currentUser.HasRole((Роли)id, EmployeeRoleScope.Any));
+        var values = roles.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (values.Length == 0 || values.Any(value => !int.TryParse(value, out var id) || id <= 0)) return false;
+        return PersonAccessPolicy.HasMenuRole(currentUser,
+            values.Select(value => int.Parse(value, System.Globalization.CultureInfo.InvariantCulture)), personId);
     }
 }

@@ -2145,7 +2145,10 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
 
     /// <summary>Краткие сведения лица для подсказки. Параметр: PersonId.</summary>
     public const string SELECT_PersonInfo = """
-        SELECT КодЛица AS Id, Кличка AS Name, ТипЛица AS CardType
+        SELECT КодЛица AS Id, -- идентификатор лица
+               Кличка AS Name, -- псевдоним
+               ТипЛица AS CardType, -- вид лица
+               КодТерритории AS TerritoryId -- страна для локализации ОГРН/ГРН
         FROM dbo.vwЛица
         WHERE КодЛица = @PersonId
         """;
