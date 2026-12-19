@@ -5,7 +5,8 @@ using Clayzor.Lib.Entities.MedicalTests;
 namespace Clayzor.Lib.Entities.Persons;
 
 /// <summary>Краткая контактная строка подсказки лица.</summary>
-public sealed record PersonInfoContact(string Type, string Text, string PhoneNumber, string Note, int Order, bool InDictionary);
+public sealed record PersonInfoContact(string Type, string Text, string PhoneNumber, string Note, int Order,
+    bool InDictionary, int ContactType);
 
 /// <summary>Краткие сведения лица, доступные текущему пользователю.</summary>
 public sealed record PersonInfo(int Id, string Name, bool HasLogotypes,
@@ -33,7 +34,7 @@ public static class PersonInfoData
 
         var contacts = (await persons.QueryRequiredStoredProcAsync<PersonContactRow>(SQLQueries.SP_PersonInfoContacts,
             new { кодЛица = personId }, cancellationToken)).Select(row =>
-                new PersonInfoContact(row.Type, row.Text, row.PhoneNumber, row.Note, row.Order, true)).ToList();
+                new PersonInfoContact(row.Type, row.Text, PersonPhone(row), row.Note, row.Order, true, row.ContactType)).ToList();
         string? employeeName = null;
         string? passageReader = null;
         DateTime? passageAt = null;
@@ -51,7 +52,8 @@ public static class PersonInfoData
                 var employeeContacts = await users.QueryRequiredStoredProcAsync<EmployeeContactRow>(SQLQueries.SP_PersonInfoEmployeeContacts,
                     new { КодСотрудника = employee.Id, КодТелефоннойСтанцииЗвонящего = (int?)null }, cancellationToken);
                 contacts.AddRange(employeeContacts.Select(row =>
-                    new PersonInfoContact(row.Type, row.Text, row.PhoneNumber, row.Note, row.Order, row.InDictionary)));
+                    new PersonInfoContact(row.Type, row.Text, row.ContactType == -1 ? row.Text : "", row.Note, row.Order,
+                        row.InDictionary, row.ContactType)));
             }
         }
         var hasLogo = (await persons.QueryRequiredAsync<int>(SQLQueries.SELECT_PersonInfoLogotypeCount,
@@ -70,6 +72,11 @@ public static class PersonInfoData
         return (await persons.QueryRequiredAsync<byte[]>(SQLQueries.SELECT_PersonInfoLogotype,
             new { PersonId = personId }, cancellationToken)).FirstOrDefault();
     }
+
+    private static string PersonPhone(PersonContactRow row) => row.ContactType is >= 20 and <= 39 &&
+        !string.IsNullOrWhiteSpace(row.PhoneNumber)
+        ? row.PhoneNumber.StartsWith('+') ? row.PhoneNumber : "+" + row.PhoneNumber
+        : "";
 
     private sealed class PersonRow
     {
@@ -92,6 +99,7 @@ public static class PersonInfoData
 
     private sealed class PersonContactRow
     {
+        [Column("КодТипаКонтакта")] public int ContactType { get; set; }
         [Column("ТипКонтакта")] public string Type { get; set; } = "";
         [Column("Контакт")] public string Text { get; set; } = "";
         [Column("НомерМеждународный")] public string PhoneNumber { get; set; } = "";
@@ -101,6 +109,7 @@ public static class PersonInfoData
 
     private sealed class EmployeeContactRow
     {
+        [Column("КодТипаКонтакта")] public int ContactType { get; set; }
         [Column("ТипКонтакта")] public string Type { get; set; } = "";
         [Column("Контакт")] public string Text { get; set; } = "";
         [Column("ТелефонныйНомер")] public string PhoneNumber { get; set; } = "";

@@ -31,7 +31,8 @@ public enum PersonSearchSortField
 
 /// <summary>Параметры одной страницы результата поиска.</summary>
 public sealed record PersonSearchPageRequest(int PageNumber, int PageSize,
-    PersonSearchSortField SortField, bool Descending);
+    PersonSearchSortField SortField, bool Descending,
+    PersonSearchSortField? SecondarySortField = null, bool SecondaryDescending = false);
 
 /// <summary>Страница и общее число строк результата поиска.</summary>
 public sealed record PersonSearchDataResult(IReadOnlyList<PersonSearchRow> Rows, int TotalCount);
@@ -46,13 +47,16 @@ public static class PersonSearchData
         if (request.PageNumber <= 0) throw new ArgumentOutOfRangeException(nameof(request.PageNumber));
         if (request.PageSize <= 0) throw new ArgumentOutOfRangeException(nameof(request.PageSize));
         cancellationToken.ThrowIfCancellationRequested();
-        var direction = request.Descending ? "DESC" : "ASC";
-        var orderBy = request.SortField switch
+        string Order(PersonSearchSortField field, bool descending) => field switch
         {
-            PersonSearchSortField.Nickname => $"Кличка {direction}, КодЛица ASC",
-            PersonSearchSortField.Inn => $"ИНН {direction}, КодЛица ASC",
+            PersonSearchSortField.Nickname => $"Кличка {(descending ? "DESC" : "ASC")}",
+            PersonSearchSortField.Inn => $"ИНН {(descending ? "DESC" : "ASC")}",
             _ => throw new ArgumentOutOfRangeException(nameof(request.SortField))
         };
+        var orderBy = Order(request.SortField, request.Descending);
+        if (request.SecondarySortField is { } secondary && secondary != request.SortField)
+            orderBy += ", " + Order(secondary, request.SecondaryDescending);
+        orderBy += ", КодЛица ASC";
         var parameters = query.ToParameters();
         parameters.Add("__start", checked((request.PageNumber - 1) * request.PageSize + 1));
         parameters.Add("__end", checked(request.PageNumber * request.PageSize));
