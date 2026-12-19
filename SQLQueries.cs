@@ -2160,6 +2160,30 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         WHERE КодЛица = @PersonId
         """;
 
+    /// <summary>Динамическое меню досье. Параметры: КодЛица, ТипЛица.</summary>
+    public const string SP_PersonDossierMenu = "dbo.sp_Лица_Досье_$Меню";
+
+    /// <summary>Контекст секций досье. Параметры: КодЛица, Версия, DateOld.</summary>
+    public const string SP_PersonDossierContext = "dbo.sp_Лица_Досье_Context";
+
+    /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
+    public const string SELECT_PersonDossierSections = """
+        SELECT КодПунктаМенюЛиц AS Id, -- код секции
+               ТипЛица AS PersonType, -- 1 — юридическое, 2 — физическое лицо
+               Представление AS ViewName, -- имя представления, только известные компоненты
+               КомандаРедактированияСписка AS ListEditCommand, -- команда редактора списка
+               ПунктДосье AS Caption, -- заголовок секции
+               MinДоступ_Проверено AS MinLevelChecked, -- минимальный уровень для проверенного лица
+               MinДоступ_НеПроверено AS MinLevelNotChecked, -- минимальный уровень для непроверенного лица
+               ПунктДосьеLocalizationKey AS CaptionKey, -- ключ локализации заголовка
+               Рисунок AS Image, -- иконка секции
+               URLФормы AS FormUrl, -- адрес формы
+               URLПараметры AS UrlParameters, -- параметры формы
+               ФормаРедактирования_aspx AS EditForm -- редактор секции
+        FROM dbo.ПунктыМенюЛиц
+        WHERE ПунктДосье IS NOT NULL AND ТипЛица = @PersonType
+        """;
+
     /// <summary>Сотрудник и связанное лицо для входа в досье. Параметр: EmployeeId.</summary>
     public const string SELECT_PersonDossierEmployee = """
         SELECT TOP (1) КодСотрудника AS Id, -- идентификатор сотрудника

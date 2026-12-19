@@ -21,7 +21,7 @@ public enum PersonDossierEntryStatus
 
 /// <summary>Согласованное состояние заголовка и секций досье.</summary>
 public sealed record PersonDossierEntry(PersonDossierEntryStatus Status, int? PersonId, int? EmployeeId,
-    string Title, string? PersonName, string? EmployeeName, bool ShowMainMenu);
+    string Title, string? PersonName, string? EmployeeName, bool ShowMainMenu, int? CardType = null);
 
 /// <summary>Разрешает ключи досье и читает только разрешённые сведения.</summary>
 public static class PersonDossierEntryData
@@ -84,7 +84,7 @@ public static class PersonDossierEntryData
             employeeId = null;
         }
         return new(PersonDossierEntryStatus.Ready, person.Id, employeeId,
-            $"{person.Id} {person.Name}", person.Name, employeeName, showMainMenu);
+            $"{person.Id} {person.Name}", person.Name, employeeName, showMainMenu, person.CardType);
     }
 
     private sealed class EmployeeRow
