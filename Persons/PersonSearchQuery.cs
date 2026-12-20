@@ -50,6 +50,29 @@ public sealed record PersonSearchQuery
     public bool WhereSearchLocked { get; init; }
     /// <summary>Внешняя блокировка проекта.</summary>
     public bool ProjectLocked { get; init; }
+    /// <summary>Канонические имена непустых внешних ограничений, запрещённых к редактированию.</summary>
+    public IReadOnlySet<string> LockedFilters { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Стартовые значения с префиксом _, которые не являются блокировками.</summary>
+    public IReadOnlyDictionary<string, string> InitialValues { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Проверяет возможность редактирования конкретного поля.</summary>
+    public bool IsLocked(string name) => LockedFilters.Contains(name);
+
+    /// <summary>Возвращает стартовое целое значение с префиксом _, не включая фильтр автоматически.</summary>
+    public int? InitialInt(string name, int? fallback = null) => InitialValues.GetValueOrDefault(name) is { } text
+        ? int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? value : throw new FormatException($"Неверное стартовое значение {name}.")
+        : fallback;
+
+    /// <summary>Возвращает стартовый список положительных ID с префиксом _, без включения фильтра.</summary>
+    public IReadOnlyList<int>? InitialIds(string name)
+    {
+        if (!InitialValues.TryGetValue(name, out var text)) return null;
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        return text.Split(',', StringSplitOptions.TrimEntries).Select(item =>
+            int.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
+                ? id : throw new FormatException($"Неверный стартовый список {name}.")).Distinct().ToArray();
+    }
 
     /// <summary>Меняет только текст, сохраняя все ограничения.</summary>
     public PersonSearchQuery WithSearchText(string? text) => this with { Search = text };
@@ -57,14 +80,26 @@ public sealed record PersonSearchQuery
     /// <summary>Сбрасывает только редактируемые условия.</summary>
     public PersonSearchQuery ResetEditable() => this with
     {
-        Search = null, PersonType = null, PersonCheck = null,
+        Search = IsLocked("Search") ? Search : null,
+        PersonType = IsLocked("PersonType") ? PersonType : null,
+        PersonCheck = IsLocked("PersonCheck") ? PersonCheck : null,
         BusinessProject = ProjectLocked ? BusinessProject : null,
-        SubBusinessProject = ProjectLocked && SubBusinessProject,
+        SubBusinessProject = (ProjectLocked || IsLocked("PersonSubBProject")) && SubBusinessProject,
         AllBusinessProject = ProjectLocked ? AllBusinessProject : null,
-        LegalForm = null, Area = null, CustomsUnion = null, Link = null, LinkType = null,
-        ValidAt = null, ForSend = null, AdvancedSearch = null, Employee = null,
-        Themes = null, ResponsibleEmployees = null, SubThemes = false,
-        WhereSearch = WhereSearchLocked ? WhereSearch : 1, HowSearch = 1
+        LegalForm = IsLocked("PersonOPForma") ? LegalForm : null,
+        Area = IsLocked("PersonArea") ? Area : null,
+        CustomsUnion = IsLocked("PersonTUnion") ? CustomsUnion : null,
+        Link = IsLocked("PersonLink") ? Link : null,
+        LinkType = IsLocked("PersonLinkType") ? LinkType : null,
+        ValidAt = IsLocked("PersonValidAt") || IsLocked("PersonValidAtTicks") ? ValidAt : null,
+        ForSend = IsLocked("PersonForSend") ? ForSend : null,
+        AdvancedSearch = IsLocked("PersonAdvSearch") ? AdvancedSearch : null,
+        Employee = IsLocked("PersonEmployee") ? Employee : null,
+        Themes = IsLocked("PersonThemes") ? Themes : null,
+        ResponsibleEmployees = IsLocked("PersonUsers") ? ResponsibleEmployees : null,
+        SubThemes = (IsLocked("PersonThemes") || IsLocked("PersonSubThemes")) && SubThemes,
+        WhereSearch = WhereSearchLocked || IsLocked("PersonWhereSearch") ? WhereSearch : 1,
+        HowSearch = IsLocked("PersonHowSearch") ? HowSearch : 1
     };
 
     /// <summary>Проверяет и создаёт параметры Dapper без закомментированного лимита.</summary>
@@ -74,6 +109,17 @@ public sealed record PersonSearchQuery
     public DynamicParameters ToParameters(int? personSelectTop)
     {
         if (personSelectTop <= 0) throw new ArgumentOutOfRangeException(nameof(personSelectTop));
+        foreach (var initial in InitialValues)
+        {
+            if (initial.Key is "PersonThemes" or "PersonUsers") _ = InitialIds(initial.Key);
+            else if (initial.Key == "PersonValidAt") _ = ParseDate(initial.Value);
+            else if (initial.Key == "PersonValidAtTicks")
+            {
+                if (!long.TryParse(initial.Value, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                    throw new FormatException("Неверное стартовое значение PersonValidAtTicks.");
+            }
+            else if (initial.Key != "Search") _ = InitialInt(initial.Key);
+        }
         ValidateMask(WhereSearch, 7, nameof(WhereSearch));
         ValidateMask(PersonType, 7, nameof(PersonType));
         ValidateMask(PersonCheck, 3, nameof(PersonCheck));
