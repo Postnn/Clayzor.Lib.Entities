@@ -2262,6 +2262,29 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Контекст секций досье. Параметры: КодЛица, Версия, DateOld.</summary>
     public const string SP_PersonDossierContext = "dbo.sp_Лица_Досье_Context";
 
+    /// <summary>Контекст пакета записи типов для передачи SQL-ошибки с параметрами.</summary>
+    internal const string BATCH_PersonTypeWrite = "Атомарная запись разности типов лица";
+
+    /// <summary>Блокируемый набор назначений лица; Visible относится только к vwТипыЛицСотрудника.</summary>
+    internal const string SELECT_PersonTypeWriteCurrent = """
+        SELECT l.КодТипаЛица AS TypeId, -- тип лица
+               l.Сотрудник AS EmployeeId, -- 0 — обычное назначение, остальное — служебное
+               CONVERT(bit, CASE WHEN p.КодТипаЛица IS NULL THEN 0 ELSE 1 END) AS Visible -- видимость сотруднику
+        FROM dbo.Лица_ТипыЛиц l WITH (UPDLOCK,HOLDLOCK)
+        LEFT JOIN dbo.vwТипыЛицСотрудника p ON p.КодТипаЛица=l.КодТипаЛица
+        WHERE l.КодЛица=@PersonId
+        """;
+
+    /// <summary>Допустимость каждого желаемого типа проверяется по видимому представлению.</summary>
+    internal const string SELECT_PersonTypeWriteAllowed = """
+        SELECT DISTINCT p.КодТипаЛица -- разрешённый тип
+        FROM dbo.vwТипыЛицСотрудника p
+        WHERE p.КодТипаЛица IN @Desired
+        """;
+
+    /// <summary>WhatDo: 1 — назначить, 2 — снять. Параметры: КодЛица, КодТипаЛица, WhatDo.</summary>
+    internal const string SP_PersonTypeWrite = "dbo.sp_Лица_InsDel_ТипыЛиц";
+
     /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
     public const string SELECT_PersonDossierSections = """
         SELECT КодПунктаМенюЛиц AS Id, -- код секции
