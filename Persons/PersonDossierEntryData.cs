@@ -72,8 +72,12 @@ public static class PersonDossierEntryData
         string? employeeName = null;
         if (person.CardType == 2)
         {
-            var employee = (await users.QueryRequiredAsync<EmployeeLinkRow>(SQLQueries.SELECT_PersonInfoEmployee,
-                new { PersonId = personId }, cancellationToken)).SingleOrDefault();
+            var employees = (await users.QueryRequiredAsync<EmployeeLinkRow>(SQLQueries.SELECT_PersonInfoEmployee,
+                new { PersonId = personId, EmployeeId = employeeId }, cancellationToken)).ToList();
+            if (employeeId is > 0 && employees.Count != 1)
+                return new(PersonDossierEntryStatus.Conflict, null, null,
+                    "Связь сотрудника с лицом изменилась", null, null, showMainMenu);
+            var employee = employees.Count == 1 ? employees[0] : null;
             if (employee is not null)
             {
                 employeeId = employee.Id;

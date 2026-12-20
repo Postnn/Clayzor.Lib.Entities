@@ -40,8 +40,9 @@ public static class PersonInfoData
         DateTime? passageAt = null;
         if (person.CardType == 2)
         {
-            var employee = (await users.QueryRequiredAsync<EmployeeRow>(SQLQueries.SELECT_PersonInfoEmployee,
-                new { PersonId = personId }, cancellationToken)).SingleOrDefault();
+            var employees = (await users.QueryRequiredAsync<EmployeeRow>(SQLQueries.SELECT_PersonInfoEmployee,
+                new { PersonId = personId, EmployeeId = (int?)null }, cancellationToken)).ToList();
+            var employee = employees.Count == 1 ? employees[0] : null;
             if (employee is not null)
             {
                 employeeName = employee.Name;

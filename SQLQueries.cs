@@ -2236,11 +2236,13 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Контакты лица для краткой подсказки. Параметр: кодЛица.</summary>
     public const string SP_PersonInfoContacts = "dbo.sp_Лица_Контакты";
 
-    /// <summary>Сотрудник, связанный с физическим лицом. Параметр: PersonId.</summary>
+    /// <summary>До двух сотрудников лица для выбора явного EmployeeId либо обнаружения неоднозначности. Параметры: PersonId, EmployeeId.</summary>
     public const string SELECT_PersonInfoEmployee = """
-        SELECT TOP (1) КодСотрудника AS Id, Сотрудник AS Name
+        SELECT TOP (2) КодСотрудника AS Id, -- идентификатор сотрудника
+               Сотрудник AS Name -- отображаемое имя
         FROM dbo.Сотрудники
         WHERE КодЛица = @PersonId
+          AND (@EmployeeId IS NULL OR КодСотрудника = @EmployeeId)
         """;
 
     /// <summary>Динамическое меню досье. Параметры: КодЛица, ТипЛица.</summary>
