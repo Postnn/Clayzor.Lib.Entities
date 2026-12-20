@@ -1,3 +1,5 @@
+using Dapper;
+
 namespace Clayzor.Lib.Entities;
 
 /// <summary>
@@ -416,6 +418,84 @@ public static class SQLQueries
         SELECT p.КодЛица, p.Кличка FROM dbo.vwЛица p
         JOIN @list.nodes('/p') x(n) ON p.КодЛица=x.n.value('@id','int')
         """;
+
+    /// <summary>DS_person. Простой поиск либо восстановление по ID с одинаковыми ограничениями.</summary>
+    internal static string BuildPersonSimpleSelect(Persons.PersonSimpleLookupFilter? filter,
+        int wordCount, bool startsWith, int? id, out DynamicParameters parameters)
+    {
+        parameters = new DynamicParameters();
+        var conditions = new List<string>();
+        for (var index = 0; index < wordCount; index++)
+        {
+            // fn_ReplaceKeySymbols сохраняет буквальный смысл спецсимволов LIKE.
+            // Префикс «% » соответствует началу любого слова, «%» — вхождению в любом месте.
+            conditions.Add($"(' ' + НазваниеRL LIKE '{(startsWith ? "% " : "%")}' + " +
+                $"Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(@SearchWord{index})) + '%')");
+        }
+        if (filter is not null)
+        {
+            AddPersonSimpleIds(conditions, parameters, "КодЛица", filter.Ids, filter.NotIds);
+            AddPersonSimpleIds(conditions, parameters, "ТипЛица", filter.PersonTypes, null);
+            AddPersonSimpleFlag(conditions, "ГосОрганизация", filter.IsState);
+            AddPersonSimpleFlag(conditions, "Проверено", filter.IsChecked);
+            if (filter.IsBank is not null)
+                conditions.Add(filter.IsBank.Value ? "(БИК <> '' OR SWIFT <> '')" : "(БИК = '' AND SWIFT = '')");
+            AddPersonSimpleStrings(conditions, parameters, "ИНН", filter.Inns, filter.NotInns);
+            AddPersonSimpleIds(conditions, parameters, "КодТерритории", filter.TerritoryIds, filter.NotTerritoryIds);
+            AddPersonSimpleIds(conditions, parameters, "КодБизнесПроекта", filter.BusinessProjectIds, filter.NotBusinessProjectIds);
+        }
+        if (id is not null) conditions.Add("КодЛица = @Id");
+        var where = conditions.Count == 0 ? "" : $"WHERE {string.Join(" AND ", conditions)}";
+        return id is null
+            ? $"""
+                SELECT TOP (@LimitPlusOne) КодЛица, -- идентификатор лица
+                       Кличка -- отображаемый псевдоним
+                FROM dbo.vwЛица
+                {where}
+                ORDER BY Кличка, КодЛица
+                """
+            : $"""
+                SELECT TOP (1) КодЛица, -- идентификатор лица
+                       Кличка -- отображаемый псевдоним
+                FROM dbo.vwЛица
+                {where}
+                """;
+    }
+
+    private static void AddPersonSimpleIds(List<string> conditions, DynamicParameters parameters,
+        string column, IReadOnlyList<int>? included, IReadOnlyList<int>? excluded)
+    {
+        if (included is not null)
+        {
+            conditions.Add($"{column} IN @{column}Ids");
+            parameters.Add($"{column}Ids", included);
+        }
+        if (excluded is not null)
+        {
+            conditions.Add($"{column} NOT IN @{column}NotIds");
+            parameters.Add($"{column}NotIds", excluded);
+        }
+    }
+
+    private static void AddPersonSimpleStrings(List<string> conditions, DynamicParameters parameters,
+        string column, IReadOnlyList<string>? included, IReadOnlyList<string>? excluded)
+    {
+        if (included is not null)
+        {
+            conditions.Add($"{column} IN @{column}Values");
+            parameters.Add($"{column}Values", included);
+        }
+        if (excluded is not null)
+        {
+            conditions.Add($"{column} NOT IN @{column}NotValues");
+            parameters.Add($"{column}NotValues", excluded);
+        }
+    }
+
+    private static void AddPersonSimpleFlag(List<string> conditions, string column, bool? value)
+    {
+        if (value is not null) conditions.Add($"{column} = {(value.Value ? "1" : "0")}");
+    }
 
     /// <summary>Актуальный уровень доступа к лицу на DS_person. Параметр: PersonId.</summary>
     public const string SELECT_PersonAccessLevel = """
