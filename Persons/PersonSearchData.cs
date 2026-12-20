@@ -70,4 +70,19 @@ public static class PersonSearchData
             return new PersonSearchDataResult(rows, total);
         });
     }
+
+    /// <summary>Проверяет ID по свежему чтению того же исходного фильтра перед выбором.</summary>
+    public static async Task<bool> CanSelectAsync(DbManager db, PersonSearchQuery query, int id,
+        CancellationToken cancellationToken = default)
+    {
+        if (id <= 0) return false;
+        const int pageSize = 100;
+        for (var page = 1; ; page++)
+        {
+            var result = await SearchAsync(db, query,
+                new PersonSearchPageRequest(page, pageSize, PersonSearchSortField.Nickname, false), cancellationToken);
+            if (result.Rows.Any(row => row.Id == id)) return true;
+            if (result.Rows.Count == 0 || page >= (int)Math.Ceiling((double)result.TotalCount / pageSize)) return false;
+        }
+    }
 }
