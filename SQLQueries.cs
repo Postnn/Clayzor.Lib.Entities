@@ -2324,6 +2324,35 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         WHERE КодЛица=@PersonId AND КодСотрудника=@EmployeeId
         """;
 
+    /// <summary>DS_person. Ближайший свободный диапазон карточек; До остаётся исключительной. Параметры: PersonId, From, To.</summary>
+    internal const string SELECT_PersonCardFreePeriod = """
+        DECLARE @От datetime = CONVERT(datetime,ISNULL(@From,'19800101'));
+        DECLARE @До datetime = CONVERT(datetime,ISNULL(@To,'20500101'));
+        SET NOCOUNT ON;
+        -- Даты без времени сравниваются без сдвига часового пояса.
+        SET @От=CONVERT(datetime,CONVERT(date,@От));
+        SET @До=CONVERT(datetime,CONVERT(date,@До));
+        IF @От>=@До RAISERROR(N'Дата начала действия реквизитов не может быть больше даты их окончания!',12,1);
+        DECLARE @ДиапазоныДат TABLE(От datetime,До datetime);
+        DECLARE @ОтMin datetime,@ДоMin datetime,@ДоMax datetime;
+        INSERT @ДиапазоныДат SELECT От,До FROM dbo.vwКарточкиЮрЛиц WHERE КодЛица=@PersonId;
+        IF @@ROWCOUNT=0 INSERT @ДиапазоныДат SELECT От,До FROM dbo.vwКарточкиФизЛиц WHERE КодЛица=@PersonId;
+        WHILE EXISTS(SELECT 1 FROM @ДиапазоныДат)
+        BEGIN
+            SELECT @ОтMin=MIN(От),@ДоMin=MIN(До),@ДоMax=MAX(До) FROM @ДиапазоныДат;
+            -- После текущего диапазона либо переносим начало на его исключительное окончание.
+            IF (@От>=@ОтMin AND @От<@ДоMax AND @До>@ДоMax) OR @От>=@ДоMax BEGIN SET @От=@ДоMax BREAK; END;
+            -- Перед первым диапазоном либо переносим окончание на его начало.
+            IF (@От<@ОтMin AND @До<=@ДоMax AND @До>@ОтMin) OR @До<=@ОтMin BEGIN SET @До=@ОтMin BREAK; END;
+            IF @От<@ДоMin SET @От=@ДоMin;
+            DELETE @ДиапазоныДат WHERE От=@ОтMin;
+        END;
+        SELECT @PersonId AS PersonId, -- код лица
+               CASE WHEN @От<@До THEN 1 ELSE 0 END AS Valid, -- непустой интервал
+               @От AS [From], -- включительное начало
+               @До AS [To]; -- исключительное окончание
+        """;
+
     /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
     public const string SELECT_PersonDossierSections = """
         SELECT КодПунктаМенюЛиц AS Id, -- код секции
