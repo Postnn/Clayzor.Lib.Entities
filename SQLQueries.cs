@@ -2353,6 +2353,24 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                @До AS [To]; -- исключительное окончание
         """;
 
+    /// <summary>Последняя актуальность контактов с фактическим сотрудником и UTC-датой.</summary>
+    internal const string SELECT_ContactActual = """
+        SELECT TOP (1) c.КодЛица AS PersonId, -- лицо
+               c.Изменил AS ChangedBy, -- сотрудник, подтвердивший актуальность
+               c.Изменено AS ChangedAt, -- UTC-дата подтверждения
+               e.Сотрудник AS ChangedByName -- отображаемое имя автора
+        FROM dbo.КонтактыАктуальность c
+        LEFT JOIN Инвентаризация.dbo.Сотрудники e ON e.КодСотрудника=c.Изменил
+        WHERE c.КодЛица=@PersonId
+        ORDER BY c.Изменено DESC
+        """;
+
+    /// <summary>Одна вставка с фактическим автором и UTC-датой после подтверждения.</summary>
+    internal const string INSERT_ContactActual = """
+        INSERT dbo.КонтактыАктуальность (КодЛица,Изменил,Изменено)
+        SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
+        """;
+
     /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
     public const string SELECT_PersonDossierSections = """
         SELECT КодПунктаМенюЛиц AS Id, -- код секции

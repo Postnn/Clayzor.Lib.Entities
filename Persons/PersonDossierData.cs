@@ -65,7 +65,8 @@ public sealed class PersonDossierContextRow
 }
 
 /// <summary>Независимые данные одной секции.</summary>
-public sealed record PersonDossierSectionData(PersonDossierSection Definition, IReadOnlyList<PersonDossierContextRow> Rows);
+public sealed record PersonDossierSectionData(PersonDossierSection Definition, IReadOnlyList<PersonDossierContextRow> Rows,
+    ContactActualSnapshot? ActualContact = null);
 
 /// <summary>Согласованный снимок секций лица и его прав.</summary>
 public sealed record PersonDossierSnapshot(int PersonId, int DateOld, PersonAccessSnapshot Access,
@@ -98,7 +99,10 @@ public static class PersonDossierData
         var rows = (await persons.QueryRequiredStoredProcAsync<PersonDossierContextRow>(SQLQueries.SP_PersonDossierContext,
             new { КодЛица = personId, Версия = (byte)1, DateOld = (byte)dateOld },
             cancellationToken)).OrderBy(item => item.Order).ThenBy(item => item.Id).ToArray();
+        var actual = definitions.Any(definition => definition.ViewName == "Contacts")
+            ? await ContactActualData.ReadAsync(persons, personId, cancellationToken) : null;
         return new(personId, dateOld, access, definitions.Select(definition => new PersonDossierSectionData(
-            definition, rows.Where(row => row.TabId == definition.Id).ToArray())).ToArray());
+            definition, rows.Where(row => row.TabId == definition.Id).ToArray(),
+            definition.ViewName == "Contacts" ? actual : null)).ToArray());
     }
 }
