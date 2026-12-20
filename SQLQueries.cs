@@ -2285,6 +2285,45 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>WhatDo: 1 — назначить, 2 — снять. Параметры: КодЛица, КодТипаЛица, WhatDo.</summary>
     internal const string SP_PersonTypeWrite = "dbo.sp_Лица_InsDel_ТипыЛиц";
 
+    /// <summary>Контекст транзакционной замены ответственных.</summary>
+    internal const string BATCH_ResponsibleMerge = "Атомарная замена ответственных сотрудников";
+
+    /// <summary>Текущие пары лица и их Личное под блокировкой до завершения разности.</summary>
+    internal const string SELECT_ResponsibleWriteCurrent = """
+        SELECT КодСотрудника AS EmployeeId, -- сотрудник в паре
+               Личное AS Personal -- существующий признак сохраняется без UPDATE неизменённой пары
+        FROM dbo.vwЛица_Сотрудники WITH (UPDLOCK,HOLDLOCK)
+        WHERE КодЛица=@PersonId
+        """;
+
+    /// <summary>Допустимые сотрудники по Инвентаризации, без принятия несуществующих ID.</summary>
+    internal const string SELECT_ResponsibleEmployeesAllowed = """
+        SELECT e.КодСотрудника -- существующий сотрудник
+        FROM Инвентаризация.dbo.Сотрудники e
+        WHERE e.КодСотрудника IN @Desired
+        """;
+
+    /// <summary>Удаление только одной явно снятой пары.</summary>
+    internal const string DELETE_ResponsibleEmployee = """
+        DELETE dbo.vwЛица_Сотрудники
+        WHERE КодЛица=@PersonId AND КодСотрудника=@EmployeeId
+        """;
+
+    /// <summary>Добавление новой пары; текущие строки заблокированы внешней транзакцией.</summary>
+    internal const string INSERT_ResponsibleEmployee = """
+        INSERT dbo.vwЛица_Сотрудники (КодЛица,КодСотрудника)
+        SELECT @PersonId,@EmployeeId
+        WHERE NOT EXISTS (SELECT 1 FROM dbo.vwЛица_Сотрудники WITH (UPDLOCK,HOLDLOCK)
+                          WHERE КодЛица=@PersonId AND КодСотрудника=@EmployeeId)
+        """;
+
+    /// <summary>Личное изменяется только у одной существующей пары.</summary>
+    internal const string UPDATE_ResponsiblePersonal = """
+        UPDATE dbo.vwЛица_Сотрудники
+        SET Личное=@Personal -- новый признак только выбранного сотрудника
+        WHERE КодЛица=@PersonId AND КодСотрудника=@EmployeeId
+        """;
+
     /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
     public const string SELECT_PersonDossierSections = """
         SELECT КодПунктаМенюЛиц AS Id, -- код секции
