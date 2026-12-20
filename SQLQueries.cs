@@ -368,6 +368,17 @@ public static class SQLQueries
         ORDER BY t.ТемаЛица,c.Каталог,p.КодТипаЛица
         """;
 
+    /// <summary>DS_person. Метаданные видимых текущих типов по ID без расширения набора.</summary>
+    internal const string SELECT_PersonTypesByIds = """
+        DECLARE @types xml = CONVERT(xml,@TypeIds);
+        SELECT p.КодТипаЛица AS Id, p.КодКаталога AS CatalogId, p.КодТемыЛица AS ThemeId,
+               c.Каталог AS CatalogName, t.ТемаЛица AS ThemeName
+        """ + " " + VisiblePersonTypes + """
+         AND EXISTS (SELECT 1 FROM @types.nodes('/id') ids(n)
+                     WHERE n.value('(text())[1]','int')=p.КодТипаЛица)
+        ORDER BY t.ТемаЛица,c.Каталог,p.КодТипаЛица
+        """;
+
     /// <summary>DS_person. Видимый каталог для точного ограничения дерева типов лиц.</summary>
     internal const string SELECT_PersonThemeCatalog = """
         SELECT Каталог FROM dbo.vwКаталоги WHERE КодКаталога = @CatalogId

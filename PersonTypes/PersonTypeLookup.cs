@@ -132,6 +132,19 @@ public sealed class PersonTypeLookup(DbManager db)
         return ListAsync(null, string.Concat(ids.Select(id => new XElement("id", id))), token);
     }
 
+    /// <summary>Восстанавливает метаданные только видимых текущих типов; пропущенные ID не считаются удалёнными.</summary>
+    public Task<AvailablePersonType[]> ByIdsAsync(IEnumerable<PersonTypeKey> types, CancellationToken token = default)
+    {
+        var ids = types.Select(x => x.Value).Distinct().ToArray();
+        if (ids.Length == 0) return Task.FromResult(Array.Empty<AvailablePersonType>());
+        if (ids.Any(id => id <= 0)) throw new FormatException("Неверный код типа лица.");
+        return (ListByIdsAsync(string.Concat(ids.Select(id => new XElement("id", id))), token));
+    }
+
+    private async Task<AvailablePersonType[]> ListByIdsAsync(string ids, CancellationToken token) =>
+        (await db.QueryRequiredAsync<AvailablePersonType>(SQLQueries.SELECT_PersonTypesByIds,
+            new { Catalog = (int?)null, TypeIds = ids }, token)).ToArray();
+
     private async Task<AvailablePersonType[]> ListAsync(int? catalog, string? ids, CancellationToken token) =>
         (await db.QueryRequiredAsync<AvailablePersonType>(SQLQueries.SELECT_AvailablePersonTypes,
             new { Catalog = catalog, ThemeIds = ids }, token)).ToArray();
