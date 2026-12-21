@@ -28,10 +28,7 @@ public static class ResponsibleEmployeeWriteData
     public static async Task<ResponsibleWriteStatus> MergeAsync(DbManager db, ResponsibleMergeRequest request,
         CancellationToken cancellationToken = default)
     {
-        var expected = request.ExpectedIds.Distinct().ToArray();
-        var desired = request.DesiredIds.Distinct().ToArray();
-        if (request.PersonId <= 0 || request.CurrentEmployeeId <= 0 || expected.Concat(desired).Any(id => id <= 0))
-            return ResponsibleWriteStatus.Denied;
+        if (!ValidRequest(request)) return ResponsibleWriteStatus.Denied;
         return await db.RunDbAsync(SQLQueries.BATCH_ResponsibleMerge, request, async connection =>
         {
             using var transaction = connection.BeginTransaction();
@@ -54,10 +51,9 @@ public static class ResponsibleEmployeeWriteData
         System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
         ResponsibleMergeRequest request, CancellationToken cancellationToken)
     {
+        if (!ValidRequest(request)) return ResponsibleWriteStatus.Denied;
         var expected = request.ExpectedIds.Distinct().ToArray();
         var desired = request.DesiredIds.Distinct().ToArray();
-        if (request.PersonId <= 0 || request.CurrentEmployeeId <= 0 || expected.Concat(desired).Any(id => id <= 0))
-            return ResponsibleWriteStatus.Denied;
         var current = (await ReadCurrent(connection, transaction, request.PersonId, cancellationToken)).ToArray();
         if (!await Allowed(connection, transaction, request.PersonId, 2, cancellationToken))
             return ResponsibleWriteStatus.Denied;
@@ -114,6 +110,12 @@ public static class ResponsibleEmployeeWriteData
             }
         });
     }
+
+    private static bool ValidRequest(ResponsibleMergeRequest request) =>
+        request.PersonId > 0 && request.CurrentEmployeeId > 0 &&
+        request.ExpectedIds.Concat(request.DesiredIds).All(id => id > 0) &&
+        request.ExpectedIds.Distinct().Count() == request.ExpectedIds.Count &&
+        request.DesiredIds.Distinct().Count() == request.DesiredIds.Count;
 
     private static async Task<ResponsibleRow[]> ReadCurrent(System.Data.Common.DbConnection connection,
         System.Data.Common.DbTransaction transaction, int personId, CancellationToken token) =>
