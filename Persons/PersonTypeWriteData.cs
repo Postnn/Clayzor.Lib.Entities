@@ -43,43 +43,10 @@ public static class PersonTypeWriteData
             using var transaction = connection.BeginTransaction();
             try
             {
-                var current = (await connection.QueryAsync<AssignmentRow>(new CommandDefinition(
-                    SQLQueries.SELECT_PersonTypeWriteCurrent, new { request.PersonId }, transaction,
-                    cancellationToken: cancellationToken))).ToArray();
-                var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(
-                    SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = request.PersonId }, transaction,
-                    cancellationToken: cancellationToken))).SingleOrDefault();
-                if (access is null || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
-                        request.MinLevelChecked, request.MinLevelNotChecked))
-                {
-                    transaction.Rollback();
-                    return PersonTypeSaveStatus.Denied;
-                }
-                var visible = current.Where(row => row.EmployeeId == 0 && row.Visible).Select(row => row.TypeId).ToArray();
-                if (visible.Except(expected).Any() || expected.Except(visible).Any())
-                {
-                    transaction.Rollback();
-                    return PersonTypeSaveStatus.Conflict;
-                }
-                if (desired.Length > 0)
-                {
-                    var allowed = (await connection.QueryAsync<int>(new CommandDefinition(
-                        SQLQueries.SELECT_PersonTypeWriteAllowed, new { Desired = desired }, transaction,
-                        cancellationToken: cancellationToken))).Distinct().ToArray();
-                    if (allowed.Length != desired.Length)
-                    {
-                        transaction.Rollback();
-                        return PersonTypeSaveStatus.Denied;
-                    }
-                }
-                var remove = visible.Except(desired).Order().ToArray();
-                var add = desired.Except(visible).Order().ToArray();
-                foreach (var typeId in remove)
-                    await Execute(connection, transaction, request.PersonId, typeId, 2, cancellationToken);
-                foreach (var typeId in add)
-                    await Execute(connection, transaction, request.PersonId, typeId, 1, cancellationToken);
-                transaction.Commit();
-                return remove.Length + add.Length == 0 ? PersonTypeSaveStatus.NoChanges : PersonTypeSaveStatus.Saved;
+                var result = await SaveInTransactionAsync(connection, transaction, request, cancellationToken);
+                if (result is PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges) transaction.Commit();
+                else transaction.Rollback();
+                return result;
             }
             catch
             {
@@ -87,6 +54,41 @@ public static class PersonTypeWriteData
                 throw;
             }
         });
+    }
+
+    internal static async Task<PersonTypeSaveStatus> SaveInTransactionAsync(
+        System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        PersonTypeWriteRequest request, CancellationToken cancellationToken)
+    {
+        var expected = request.ExpectedVisibleIds.Distinct().ToArray();
+        var desired = request.DesiredVisibleIds.Distinct().ToArray();
+        if (request.PersonId <= 0 || request.CurrentEmployeeId <= 0 ||
+            expected.Concat(desired).Any(id => id <= 0) || request.PersonType == 1 && desired.Length == 0)
+            return PersonTypeSaveStatus.Denied;
+        var current = (await connection.QueryAsync<AssignmentRow>(new CommandDefinition(
+            SQLQueries.SELECT_PersonTypeWriteCurrent, new { request.PersonId }, transaction,
+            cancellationToken: cancellationToken))).ToArray();
+        var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(
+            SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = request.PersonId }, transaction,
+            cancellationToken: cancellationToken))).SingleOrDefault();
+        if (access is null || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
+                request.MinLevelChecked, request.MinLevelNotChecked)) return PersonTypeSaveStatus.Denied;
+        var visible = current.Where(row => row.EmployeeId == 0 && row.Visible).Select(row => row.TypeId).ToArray();
+        if (visible.Except(expected).Any() || expected.Except(visible).Any()) return PersonTypeSaveStatus.Conflict;
+        if (desired.Length > 0)
+        {
+            var allowed = (await connection.QueryAsync<int>(new CommandDefinition(
+                SQLQueries.SELECT_PersonTypeWriteAllowed, new { Desired = desired }, transaction,
+                cancellationToken: cancellationToken))).Distinct().ToArray();
+            if (allowed.Length != desired.Length) return PersonTypeSaveStatus.Denied;
+        }
+        var remove = visible.Except(desired).Order().ToArray();
+        var add = desired.Except(visible).Order().ToArray();
+        foreach (var typeId in remove)
+            await Execute(connection, transaction, request.PersonId, typeId, 2, cancellationToken);
+        foreach (var typeId in add)
+            await Execute(connection, transaction, request.PersonId, typeId, 1, cancellationToken);
+        return remove.Length + add.Length == 0 ? PersonTypeSaveStatus.NoChanges : PersonTypeSaveStatus.Saved;
     }
 
     private static Task Execute(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,

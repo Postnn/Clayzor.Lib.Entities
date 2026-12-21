@@ -2371,6 +2371,15 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
         """;
 
+    /// <summary>InsUpd физлица; NewID читается из RETURN, SaveIssue — из результата.</summary>
+    internal const string SP_PersonIndividualCardSave = "dbo.sp_Лица_InsUpd_КарточкиФизЛиц";
+
+    /// <summary>InsUpd юрлица; NewID читается из RETURN, SaveIssue — из результата.</summary>
+    internal const string SP_PersonJuridicalCardSave = "dbo.sp_Лица_InsUpd_КарточкиЮрЛиц";
+
+    /// <summary>Контекст SQL-ошибки составной записи лица и назначений.</summary>
+    internal const string BATCH_PersonCardSave = "Атомарная запись лица, карточки и назначений";
+
     /// <summary>Допустимые типы связи и обязательные виды обеих сторон на DS_person.</summary>
     internal const string SELECT_PersonLinkTypes = """
         SELECT КодТипаСвязиЛиц AS Id, -- фиксированный тип связи 1–4

@@ -1,0 +1,105 @@
+using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Inventory;
+
+namespace Clayzor.Lib.Entities.Persons;
+
+/// <summary>Составная команда: одна карточка, опциональные назначения и работодатель нового физлица.</summary>
+public sealed record PersonCompositeSaveRequest(PersonCardForSave Card)
+{
+    /// <summary>Подтверждение совпадений с привязкой к снимку.</summary>
+    public PersonSaveConfirmation? Confirmation { get; init; }
+    /// <summary>Отдельная ветка Requisites для Check новой версии.</summary>
+    public bool RequisitesOperation { get; init; }
+    /// <summary>Перед созданием/изменением версии Natural выполнить действие 2.</summary>
+    public bool UpdatePersonFirst { get; init; }
+    /// <summary>Разность типов; коды лица и сотрудника назначаются сервером.</summary>
+    public PersonTypeWriteRequest? Types { get; init; }
+    /// <summary>Разность ответственных; коды лица и сотрудника назначаются сервером.</summary>
+    public ResponsibleMergeRequest? ResponsibleEmployees { get; init; }
+    /// <summary>Работодатель нового физлица; связь создаётся через контракт P32.</summary>
+    public int? EmployerId { get; init; }
+}
+
+/// <summary>Координирует только составную запись в одной транзакции DS_person.</summary>
+public static class PersonCompositeSaveData
+{
+    /// <summary>Выполняет один цикл без автоматического повтора и без SELECT для доказательства исхода.</summary>
+    public static async Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken = default)
+    {
+        if (!ValidRequest(request)) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
+        if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        return await persons.RunDbAsync<PersonSaveOperationResult>(SQLQueries.BATCH_PersonCardSave, request,
+            async connection =>
+            {
+                using var transaction = connection.BeginTransaction();
+                try
+                {
+                    var personId = request.Card.КодЛица;
+                    if (request.UpdatePersonFirst)
+                    {
+                        var person = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
+                            request.Card.WithAction(SaveAction.РедактироватьЛицо), currentUser,
+                            request.Confirmation, false, cancellationToken);
+                        if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person);
+                    }
+                    var card = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
+                        request.Card, currentUser, request.Confirmation, request.RequisitesOperation, cancellationToken);
+                    if (card.Status != PersonSaveStatus.Saved) return Rollback(transaction, card);
+                    personId = card.NewId;
+
+                    if (request.Types is not null)
+                    {
+                        var types = request.Types with { PersonId = personId, CurrentEmployeeId = currentUser.Id };
+                        var result = await PersonTypeWriteData.SaveInTransactionAsync(connection, transaction,
+                            types, cancellationToken);
+                        if (result is not (PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges))
+                            return Rollback(transaction, Failure(result == PersonTypeSaveStatus.Conflict, "Types"));
+                    }
+                    if (request.ResponsibleEmployees is not null)
+                    {
+                        var responsible = request.ResponsibleEmployees with { PersonId = personId, CurrentEmployeeId = currentUser.Id };
+                        var result = await ResponsibleEmployeeWriteData.MergeInTransactionAsync(connection,
+                            transaction, responsible, cancellationToken);
+                        if (result is not (ResponsibleWriteStatus.Saved or ResponsibleWriteStatus.NoChanges))
+                            return Rollback(transaction, Failure(result == ResponsibleWriteStatus.Conflict, "ResponsibleEmployees"));
+                    }
+                    if (request.EmployerId is int employerId)
+                    {
+                        var link = new PersonLinkWriteRequest(0, ТипыСвязейЛиц.Место_работы_Работник,
+                            employerId, personId, null, null, "", 0, employerId, true, null);
+                        var result = await PersonLinkData.SaveInTransactionAsync(connection, transaction, link, cancellationToken);
+                        if (result.Status is not (PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges))
+                            return Rollback(transaction, Failure(result.Status == PersonLinkWriteStatus.Conflict, "EmployerLink"));
+                    }
+                    transaction.Commit();
+                    return new(PersonSaveStatus.Saved, personId, [], "Complete");
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            });
+    }
+
+    private static bool ValidRequest(PersonCompositeSaveRequest request)
+    {
+        if (request.Card is not (IndividualCardForSave or JuridicalCardForSave) ||
+            request.UpdatePersonFirst && request.Card.WhatDo is not (SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) ||
+            request.EmployerId is <= 0 || request.EmployerId.HasValue && request.Card is not IndividualCardForSave) return false;
+        return request.Card.WhatDo == SaveAction.СоздатьЛицо ||
+            request.Types is null && request.ResponsibleEmployees is null && request.EmployerId is null;
+    }
+
+    private static PersonSaveOperationResult Failure(bool conflict, string stage) =>
+        new(conflict ? PersonSaveStatus.Conflict : PersonSaveStatus.Denied, 0, [], stage);
+
+    private static PersonSaveOperationResult Rollback(System.Data.Common.DbTransaction transaction,
+        PersonSaveOperationResult result)
+    {
+        transaction.Rollback();
+        return result with { NewId = 0 };
+    }
+}

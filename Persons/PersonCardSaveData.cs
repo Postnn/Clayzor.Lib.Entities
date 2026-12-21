@@ -1,0 +1,133 @@
+using System.Data;
+using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Inventory;
+using Clayzor.Lib.Entities.MedicalTests;
+using Dapper;
+
+namespace Clayzor.Lib.Entities.Persons;
+
+/// <summary>Вызывает типизированные InsUpd, читает RETURN NewID и не скрывает SaveIssue.</summary>
+public static class PersonCardSaveData
+{
+    private static readonly HashSet<string> PersonFields = new(StringComparer.Ordinal)
+    {
+        "КодЛица", "КодБизнесПроекта", "Проверено", "Кличка", "КодТерритории", "ИНН", "ОГРН", "ОКПО",
+        "Примечание", "ГосОрганизация", "БИК", "КорСчет", "БИКРКЦ", "SWIFT"
+    };
+
+    static PersonCardSaveData() => DapperColumnMapper.RegisterColumnMap<PersonSaveIssue>();
+
+    /// <summary>Сохраняет физлицо с серверной политикой Check и свежей личностью.</summary>
+    public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, IndividualCardForSave request, PersonSaveConfirmation? confirmation = null,
+        bool requisitesOperation = false, CancellationToken cancellationToken = default) =>
+        RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken);
+
+    /// <summary>Сохраняет юрлицо с серверной политикой Check и свежей личностью.</summary>
+    public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, JuridicalCardForSave request, PersonSaveConfirmation? confirmation = null,
+        bool requisitesOperation = false, CancellationToken cancellationToken = default) =>
+        RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken);
+
+    private static async Task<PersonSaveOperationResult> RunAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, PersonCardForSave request, PersonSaveConfirmation? confirmation,
+        bool requisitesOperation, CancellationToken cancellationToken)
+    {
+        if (!Valid(request)) return Denied();
+        var employee = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
+        if (employee is not { Id: > 0 }) return Denied();
+        return await persons.RunDbAsync<PersonSaveOperationResult>(SQLQueries.BATCH_PersonCardSave, request,
+            async connection =>
+            {
+                using var transaction = connection.BeginTransaction();
+                try
+                {
+                    var result = await SaveInTransactionAsync(connection, transaction, request, employee,
+                        confirmation, requisitesOperation, cancellationToken);
+                    if (result.Status == PersonSaveStatus.Saved) transaction.Commit();
+                    else transaction.Rollback();
+                    return result;
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            });
+    }
+
+    internal static async Task<PersonSaveOperationResult> SaveInTransactionAsync(
+        System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        PersonCardForSave request, Employee currentUser, PersonSaveConfirmation? confirmation,
+        bool requisitesOperation, CancellationToken cancellationToken)
+    {
+        if (!Valid(request)) return Denied();
+        var writeGranted = request.WhatDo == SaveAction.СоздатьЛицо || await HasWriteAccessAsync(
+            connection, transaction, request.КодЛица, cancellationToken);
+        if (!writeGranted || confirmation is not null && !ValidConfirmation(confirmation, request, currentUser, writeGranted))
+            return Denied();
+        var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
+        var parameters = Parameters(request, check);
+        var procedure = request is IndividualCardForSave
+            ? SQLQueries.SP_PersonIndividualCardSave : SQLQueries.SP_PersonJuridicalCardSave;
+        var issues = (await connection.QueryAsync<PersonSaveIssue>(new CommandDefinition(procedure, parameters,
+            transaction, commandType: CommandType.StoredProcedure, cancellationToken: cancellationToken))).ToArray();
+        var newId = parameters.Get<int>("NewID");
+        if (issues.Length > 0) return new(PersonSaveStatus.Issues, 0, issues, "Card");
+        if (newId <= 0 || request.WhatDo != SaveAction.СоздатьЛицо && newId != request.КодЛица)
+            return new(PersonSaveStatus.InvalidResult, 0, [], "Card");
+        return new(PersonSaveStatus.Saved, newId, [], "Card");
+    }
+
+    internal static bool Valid(PersonCardForSave request)
+    {
+        if (!Enum.IsDefined(request.WhatDo) || string.IsNullOrWhiteSpace(request.Кличка)) return false;
+        return request.WhatDo switch
+        {
+            SaveAction.СоздатьЛицо => request.КодЛица == 0 && request.КодКарточки == 0 && ValidPeriod(request),
+            SaveAction.СоздатьКарточку => request.КодЛица > 0 && request.КодКарточки == 0 && ValidPeriod(request),
+            SaveAction.РедактироватьЛицо => request.КодЛица > 0,
+            SaveAction.РедактироватьКарточку => request.КодЛица > 0 && request.КодКарточки > 0 && ValidPeriod(request),
+            _ => false
+        };
+    }
+
+    private static bool ValidPeriod(PersonCardForSave request) =>
+        request.От.HasValue && request.До.HasValue && request.От.Value.Date < request.До.Value.Date;
+
+    private static bool ValidConfirmation(PersonSaveConfirmation confirmation, PersonCardForSave request,
+        Employee currentUser, bool writeGranted) =>
+        confirmation.TargetPersonId == request.КодЛица &&
+        PersonDuplicatePolicy.SameSnapshot(confirmation.ExpectedSnapshot, confirmation.ActualSnapshot) &&
+        PersonDuplicatePolicy.CanContinue(confirmation.Issues, writeGranted, currentUser, request.КодЛица);
+
+    private static async Task<bool> HasWriteAccessAsync(System.Data.Common.DbConnection connection,
+        System.Data.Common.DbTransaction transaction, int personId, CancellationToken cancellationToken)
+    {
+        var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonAccessSnapshot,
+            new { PersonId = personId }, transaction, cancellationToken: cancellationToken))).SingleOrDefault();
+        return access is not null && access.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+    }
+
+    private static DynamicParameters Parameters(PersonCardForSave request, bool check)
+    {
+        var parameters = new DynamicParameters();
+        parameters.Add("WhatDo", (byte)request.WhatDo);
+        parameters.Add("Check", check);
+        foreach (var property in request.GetType().GetProperties())
+        {
+            if (property.Name == "WhatDo" || request.WhatDo == SaveAction.РедактироватьЛицо &&
+                !PersonFields.Contains(property.Name)) continue;
+            parameters.Add(property.Name, property.GetValue(request));
+        }
+        parameters.Add("NewID", dbType: DbType.Int32, direction: ParameterDirection.ReturnValue);
+        return parameters;
+    }
+
+    private static PersonSaveOperationResult Denied() => new(PersonSaveStatus.Denied, 0, [], "Card");
+
+    private sealed class AccessRow
+    {
+        public int AccessLevel { get; set; }
+    }
+}

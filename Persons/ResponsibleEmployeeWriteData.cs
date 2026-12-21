@@ -37,38 +37,10 @@ public static class ResponsibleEmployeeWriteData
             using var transaction = connection.BeginTransaction();
             try
             {
-                var current = (await ReadCurrent(connection, transaction, request.PersonId, cancellationToken)).ToArray();
-                if (!await Allowed(connection, transaction, request.PersonId, 2, cancellationToken))
-                {
-                    transaction.Rollback();
-                    return ResponsibleWriteStatus.Denied;
-                }
-                var ids = current.Select(row => row.EmployeeId).ToArray();
-                if (ids.Except(expected).Any() || expected.Except(ids).Any())
-                {
-                    transaction.Rollback();
-                    return ResponsibleWriteStatus.Conflict;
-                }
-                if (desired.Length > 0)
-                {
-                    var existing = (await connection.QueryAsync<int>(new CommandDefinition(
-                        SQLQueries.SELECT_ResponsibleEmployeesAllowed, new { Desired = desired }, transaction,
-                        cancellationToken: cancellationToken))).Distinct().ToArray();
-                    if (existing.Length != desired.Length)
-                    {
-                        transaction.Rollback();
-                        return ResponsibleWriteStatus.Denied;
-                    }
-                }
-                foreach (var id in ids.Except(desired).Order())
-                    await Execute(connection, transaction, SQLQueries.DELETE_ResponsibleEmployee,
-                        new { request.PersonId, EmployeeId = id }, cancellationToken);
-                foreach (var id in desired.Except(ids).Order())
-                    await Execute(connection, transaction, SQLQueries.INSERT_ResponsibleEmployee,
-                        new { request.PersonId, EmployeeId = id }, cancellationToken);
-                transaction.Commit();
-                return ids.Except(desired).Any() || desired.Except(ids).Any()
-                    ? ResponsibleWriteStatus.Saved : ResponsibleWriteStatus.NoChanges;
+                var result = await MergeInTransactionAsync(connection, transaction, request, cancellationToken);
+                if (result is ResponsibleWriteStatus.Saved or ResponsibleWriteStatus.NoChanges) transaction.Commit();
+                else transaction.Rollback();
+                return result;
             }
             catch
             {
@@ -76,6 +48,36 @@ public static class ResponsibleEmployeeWriteData
                 throw;
             }
         });
+    }
+
+    internal static async Task<ResponsibleWriteStatus> MergeInTransactionAsync(
+        System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        ResponsibleMergeRequest request, CancellationToken cancellationToken)
+    {
+        var expected = request.ExpectedIds.Distinct().ToArray();
+        var desired = request.DesiredIds.Distinct().ToArray();
+        if (request.PersonId <= 0 || request.CurrentEmployeeId <= 0 || expected.Concat(desired).Any(id => id <= 0))
+            return ResponsibleWriteStatus.Denied;
+        var current = (await ReadCurrent(connection, transaction, request.PersonId, cancellationToken)).ToArray();
+        if (!await Allowed(connection, transaction, request.PersonId, 2, cancellationToken))
+            return ResponsibleWriteStatus.Denied;
+        var ids = current.Select(row => row.EmployeeId).ToArray();
+        if (ids.Except(expected).Any() || expected.Except(ids).Any()) return ResponsibleWriteStatus.Conflict;
+        if (desired.Length > 0)
+        {
+            var existing = (await connection.QueryAsync<int>(new CommandDefinition(
+                SQLQueries.SELECT_ResponsibleEmployeesAllowed, new { Desired = desired }, transaction,
+                cancellationToken: cancellationToken))).Distinct().ToArray();
+            if (existing.Length != desired.Length) return ResponsibleWriteStatus.Denied;
+        }
+        foreach (var id in ids.Except(desired).Order())
+            await Execute(connection, transaction, SQLQueries.DELETE_ResponsibleEmployee,
+                new { request.PersonId, EmployeeId = id }, cancellationToken);
+        foreach (var id in desired.Except(ids).Order())
+            await Execute(connection, transaction, SQLQueries.INSERT_ResponsibleEmployee,
+                new { request.PersonId, EmployeeId = id }, cancellationToken);
+        return ids.Except(desired).Any() || desired.Except(ids).Any()
+            ? ResponsibleWriteStatus.Saved : ResponsibleWriteStatus.NoChanges;
     }
 
     /// <summary>Изменяет Личное только у существующей пары после свежей проверки уровня не ниже 2.</summary>

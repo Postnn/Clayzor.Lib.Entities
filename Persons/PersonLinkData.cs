@@ -105,51 +105,10 @@ public static class PersonLinkData
             using var transaction = connection.BeginTransaction();
             try
             {
-                var current = request.Id > 0 ? await ReadCurrentAsync(connection, transaction, request.Id, cancellationToken) : null;
-                if (request.Id > 0 && (current is null || !MatchesOriginal(current, request.Original!, request)))
-                {
-                    transaction.Rollback();
-                    return new(PersonLinkWriteStatus.Conflict, request.Id);
-                }
-                var type = await ReadTypeAsync(connection, transaction, request.TypeId, cancellationToken);
-                var sides = await ReadSidesAsync(connection, transaction, request.ParentId, request.ChildId, cancellationToken);
-                if (type is null || !ValidPair(type, sides, request.ParentId, request.ChildId))
-                {
-                    transaction.Rollback();
-                    return new(PersonLinkWriteStatus.Denied, request.Id);
-                }
-                var values = StorageValues(request);
-                if (request.Id == 0)
-                {
-                    var duplicate = await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(
-                        SQLQueries.SELECT_PersonLinkDuplicate, values, transaction,
-                        cancellationToken: cancellationToken));
-                    if (duplicate is > 0)
-                    {
-                        transaction.Commit();
-                        return new(PersonLinkWriteStatus.NoChanges, duplicate.Value);
-                    }
-                }
-                else if (current!.StorageFrom == values.From && current.StorageTo == values.To &&
-                    current.Description == values.Description && current.Parameter == values.Parameter &&
-                    current.TypeId == request.TypeId && current.ParentId == request.ParentId && current.ChildId == request.ChildId)
-                {
-                    transaction.Commit();
-                    return new(PersonLinkWriteStatus.NoChanges, request.Id);
-                }
-                await ExecuteAsync(connection, transaction, request.Id == 0 ? 0 : 1, request.Id, values, cancellationToken);
-                var linkId = request.Id;
-                if (linkId == 0)
-                    linkId = await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(
-                        SQLQueries.SELECT_PersonLinkInsertedId, values, transaction,
-                        cancellationToken: cancellationToken)) ?? 0;
-                if (linkId <= 0)
-                {
-                    transaction.Rollback();
-                    return new(PersonLinkWriteStatus.Conflict, 0);
-                }
-                transaction.Commit();
-                return new(PersonLinkWriteStatus.Saved, linkId);
+                var result = await SaveInTransactionAsync(connection, transaction, request, cancellationToken);
+                if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges) transaction.Commit();
+                else transaction.Rollback();
+                return result;
             }
             catch
             {
@@ -157,6 +116,38 @@ public static class PersonLinkData
                 throw;
             }
         });
+    }
+
+    internal static async Task<PersonLinkWriteResult> SaveInTransactionAsync(
+        System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        PersonLinkWriteRequest request, CancellationToken cancellationToken)
+    {
+        if (!ValidInput(request)) return new(PersonLinkWriteStatus.Denied, request.Id);
+        var current = request.Id > 0 ? await ReadCurrentAsync(connection, transaction, request.Id, cancellationToken) : null;
+        if (request.Id > 0 && (current is null || !MatchesOriginal(current, request.Original!, request)))
+            return new(PersonLinkWriteStatus.Conflict, request.Id);
+        var type = await ReadTypeAsync(connection, transaction, request.TypeId, cancellationToken);
+        var sides = await ReadSidesAsync(connection, transaction, request.ParentId, request.ChildId, cancellationToken);
+        if (type is null || !ValidPair(type, sides, request.ParentId, request.ChildId))
+            return new(PersonLinkWriteStatus.Denied, request.Id);
+        var values = StorageValues(request);
+        if (request.Id == 0)
+        {
+            var duplicate = await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(
+                SQLQueries.SELECT_PersonLinkDuplicate, values, transaction, cancellationToken: cancellationToken));
+            if (duplicate is > 0) return new(PersonLinkWriteStatus.NoChanges, duplicate.Value);
+        }
+        else if (current!.StorageFrom == values.From && current.StorageTo == values.To &&
+            current.Description == values.Description && current.Parameter == values.Parameter &&
+            current.TypeId == request.TypeId && current.ParentId == request.ParentId && current.ChildId == request.ChildId)
+            return new(PersonLinkWriteStatus.NoChanges, request.Id);
+        await ExecuteAsync(connection, transaction, request.Id == 0 ? 0 : 1, request.Id, values, cancellationToken);
+        var linkId = request.Id;
+        if (linkId == 0)
+            linkId = await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(
+                SQLQueries.SELECT_PersonLinkInsertedId, values, transaction, cancellationToken: cancellationToken)) ?? 0;
+        return linkId > 0 ? new(PersonLinkWriteStatus.Saved, linkId)
+            : new(PersonLinkWriteStatus.Conflict, 0);
     }
 
     /// <summary>Удаляет связь только после свежей проверки исходного снимка и отсутствия контактов.</summary>
