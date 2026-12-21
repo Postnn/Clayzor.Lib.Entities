@@ -2371,6 +2371,131 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
         """;
 
+    /// <summary>Допустимые типы связи и обязательные виды обеих сторон на DS_person.</summary>
+    internal const string SELECT_PersonLinkTypes = """
+        SELECT КодТипаСвязиЛиц AS Id, -- фиксированный тип связи 1–4
+               ТипЛицаРодителя AS ParentType, -- требуемый вид родителя
+               ТипЛицаПотомка AS ChildType, -- требуемый вид потомка
+               НазваниеРодителяЕЧИмП AS ParentName, -- подпись родителя
+               НазваниеПотомкаЕЧИмП AS ChildName -- подпись потомка
+        FROM dbo.ТипыСвязейЛиц
+        ORDER BY КодТипаСвязиЛиц
+        """;
+
+    private const string PersonLinkSelect = """
+        SELECT l.КодСвязиЛиц AS Id, -- код связи
+               l.КодТипаСвязиЛиц AS TypeId, -- тип связи
+               l.КодЛицаРодителя AS ParentId, -- код родителя
+               l.КодЛицаПотомка AS ChildId, -- код потомка
+               l.От AS StorageFrom, -- включительное начало
+               l.До AS StorageTo, -- исключительное окончание
+               l.Описание AS Description, -- описание до 300 символов
+               l.Параметр AS Parameter, -- параметр места работы 0/1/2
+               l.Изменил AS ChangedBy, -- сотрудник последнего изменения
+               l.Изменено AS ChangedAt, -- UTC-дата последнего изменения
+               p.Кличка AS ParentName, -- подпись родителя
+               c.Кличка AS ChildName, -- подпись потомка
+               p.ТипЛица AS ParentType, -- фактический вид родителя
+               c.ТипЛица AS ChildType, -- фактический вид потомка
+               t.ТипЛицаРодителя AS RequiredParentType, -- требуемый вид родителя
+               t.ТипЛицаПотомка AS RequiredChildType, -- требуемый вид потомка
+               t.НазваниеРодителяЕЧИмП AS ParentLabel, -- локализуемая подпись родителя
+               t.НазваниеПотомкаЕЧИмП AS ChildLabel -- локализуемая подпись потомка
+        """;
+
+    private const string PersonLinkJoin = """
+        JOIN dbo.vwЛица p ON p.КодЛица=l.КодЛицаРодителя
+        JOIN dbo.vwЛица c ON c.КодЛица=l.КодЛицаПотомка
+        JOIN dbo.ТипыСвязейЛиц t ON t.КодТипаСвязиЛиц=l.КодТипаСвязиЛиц
+        """;
+
+    /// <summary>Доступная существующая связь по серверному ID. Параметры: Id, MinLevel.</summary>
+    internal const string SELECT_PersonLinkById = PersonLinkSelect + "\n" + """
+        FROM dbo.vwСвязиЛиц l
+        """ + "\n" + PersonLinkJoin + "\n" + """
+        WHERE l.КодСвязиЛиц=@Id
+          AND dbo.fn_Лица_УровеньДоступа(l.КодЛицаРодителя)>=@MinLevel
+          AND dbo.fn_Лица_УровеньДоступа(l.КодЛицаПотомка)>=@MinLevel
+        """;
+
+    /// <summary>Блокируемая запись связи перед изменением или удалением. Параметры: Id, MinLevel.</summary>
+    internal const string SELECT_PersonLinkWriteCurrent = PersonLinkSelect + "\n" + """
+        FROM dbo.vwСвязиЛиц l WITH (UPDLOCK,HOLDLOCK)
+        """ + "\n" + PersonLinkJoin + "\n" + """
+        WHERE l.КодСвязиЛиц=@Id
+          AND dbo.fn_Лица_УровеньДоступа(l.КодЛицаРодителя)>=@MinLevel
+          AND dbo.fn_Лица_УровеньДоступа(l.КодЛицаПотомка)>=@MinLevel
+        """;
+
+    /// <summary>Фактические виды и подписи выбранных сторон. Параметры: ParentId, ChildId, MinLevel.</summary>
+    internal const string SELECT_PersonLinkSides = """
+        SELECT p.КодЛица AS PersonId, -- код выбранной стороны
+               p.Кличка AS Name, -- подпись после возврата из выбора
+               p.ТипЛица AS PersonType -- фактический вид для повторной проверки пары
+        FROM dbo.vwЛица p
+        WHERE p.КодЛица IN (@ParentId,@ChildId)
+          AND dbo.fn_Лица_УровеньДоступа(p.КодЛица)>=@MinLevel
+        """;
+
+    /// <summary>Один тип связи перед записью. Параметр: TypeId.</summary>
+    internal const string SELECT_PersonLinkType = """
+        SELECT КодТипаСвязиЛиц AS Id, -- тип связи
+               ТипЛицаРодителя AS ParentType, -- допустимый вид родителя
+               ТипЛицаПотомка AS ChildType, -- допустимый вид потомка
+               НазваниеРодителяЕЧИмП AS ParentName, -- подпись родителя
+               НазваниеПотомкаЕЧИмП AS ChildName -- подпись потомка
+        FROM dbo.ТипыСвязейЛиц WHERE КодТипаСвязиЛиц=@TypeId
+        """;
+
+    /// <summary>Точный существующий дубликат новой связи под блокировкой диапазона.</summary>
+    internal const string SELECT_PersonLinkDuplicate = """
+        SELECT TOP (1) КодСвязиЛиц AS Id -- существующий ID для идемпотентного повтора
+        FROM dbo.vwСвязиЛиц WITH (UPDLOCK,HOLDLOCK)
+        WHERE КодЛицаРодителя=@ParentId AND КодЛицаПотомка=@ChildId
+          AND КодТипаСвязиЛиц=@TypeId AND От=@From AND До=@To
+          AND Описание=@Description AND Параметр=@Parameter
+        ORDER BY КодСвязиЛиц
+        """;
+
+    /// <summary>ID только что вставленной связи внутри той же транзакции.</summary>
+    internal const string SELECT_PersonLinkInsertedId = """
+        SELECT TOP (1) КодСвязиЛиц AS Id -- подтверждённый постоянный ключ
+        FROM dbo.vwСвязиЛиц
+        WHERE КодЛицаРодителя=@ParentId AND КодЛицаПотомка=@ChildId
+          AND КодТипаСвязиЛиц=@TypeId AND От=@From AND До=@To
+          AND Описание=@Description AND Параметр=@Parameter
+        ORDER BY КодСвязиЛиц DESC
+        """;
+
+    /// <summary>Привязанные контакты запрещают удаление связи до их переназначения.</summary>
+    internal const string COUNT_PersonLinkContacts = """
+        SELECT COUNT(*) AS Value -- число контактов, ссылающихся на удаляемую связь
+        FROM dbo.vwКонтакты WITH (UPDLOCK,HOLDLOCK)
+        WHERE КодСвязиЛиц=@Id
+        """;
+
+    /// <summary>Штатная запись связи; WhatDo 0/1/2 — вставка/изменение/удаление.</summary>
+    internal const string SP_PersonLinkWrite = "dbo.sp_Лица_InsUpdDel_СвязиЛиц";
+
+    /// <summary>Контекст SQL-ошибки атомарной записи связи.</summary>
+    internal const string BATCH_PersonLinkWrite = "Атомарная запись связи лиц";
+
+    /// <summary>Разбор фразы на слова только через Инвентаризацию на DS_user.</summary>
+    internal const string SELECT_PersonCaseWords = """
+        SELECT Слово AS Value -- слово в именительном падеже
+        FROM dbo.fn_SplitIntoWords(@Search)
+        """;
+
+    /// <summary>Падежи найденных слов через Справочники на DS_person. Параметр: Words.</summary>
+    internal const string SELECT_PersonCases = """
+        SELECT Код AS Id, -- код записи падежа
+               Именительный AS Nominative, -- исходное слово
+               Родительный AS Genitive, -- родительный падеж
+               Дательный AS Dative -- дательный падеж
+        FROM dbo.Падежи WHERE Именительный IN @Words
+        ORDER BY Именительный
+        """;
+
     /// <summary>Описания секций досье по виду лица. Параметр: PersonType.</summary>
     public const string SELECT_PersonDossierSections = """
         SELECT КодПунктаМенюЛиц AS Id, -- код секции
