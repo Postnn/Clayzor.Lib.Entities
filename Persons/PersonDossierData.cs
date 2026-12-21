@@ -96,13 +96,15 @@ public static class PersonDossierData
             .OrderBy(item => item.Id is 5 or 6 ? item.Id + 4 : item.Id is > 6 and < 11 ? item.Id - 2 : item.Id)
             .ThenBy(item => item.Id).ToArray();
         if (definitions.Length == 0) return new(personId, dateOld, access, []);
+        var linkedTabs = new[] { (int)ПунктыМенюЛиц.Работники, (int)ПунктыМенюЛиц.Места_работы };
         var rows = (await persons.QueryRequiredStoredProcAsync<PersonDossierContextRow>(SQLQueries.SP_PersonDossierContext,
             new { КодЛица = personId, Версия = (byte)1, DateOld = (byte)dateOld },
             cancellationToken)).OrderBy(item => item.Order).ThenBy(item => item.Id).ToArray();
         var actual = definitions.Any(definition => definition.ViewName == "Contacts")
             ? await ContactActualData.ReadAsync(persons, personId, cancellationToken) : null;
         return new(personId, dateOld, access, definitions.Select(definition => new PersonDossierSectionData(
-            definition, rows.Where(row => row.TabId == definition.Id).ToArray(),
+            definition, rows.Where(row => row.TabId == definition.Id ||
+                definition.ViewName == "LinksEmpls" && linkedTabs.Contains(row.TabId)).ToArray(),
             definition.ViewName == "Contacts" ? actual : null)).ToArray());
     }
 }
