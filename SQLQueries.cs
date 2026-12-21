@@ -8,6 +8,27 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>DS_person. Поиск по коду или общей строке в видимых складах с серверной пагинацией SQL Server 2008.</summary>
+    internal const string SELECT_StoreDirectoryPage = """
+        -- Один запрос для согласованного количества и строк страницы.
+        WITH Stores AS (
+            SELECT КодСклада AS Id, Склад AS Name, IBAN AS Iban, Филиал AS Branch,
+                   Примечание AS Note, От AS ValidFrom, DATEADD(day,-1,До) AS ValidThrough,
+                   COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY Склад, КодСклада) AS Position
+            FROM dbo.vwСклады
+            WHERE КодСклада NOT IN @Excluded
+              AND (@FilterTypes=0 OR КодТипаСклада IN @Types)
+              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1)
+                   OR (@Kind IN (2,-2) AND КодТипаСклада>20)
+                   OR (@Kind NOT IN (2,-2) AND КодТипаСклада BETWEEN 1 AND 9))
+              AND (@Pattern IS NULL OR КодСклада=@Code
+               OR Склад LIKE @Pattern ESCAPE '~' OR IBAN LIKE @Pattern ESCAPE '~'
+               OR Филиал LIKE @Pattern ESCAPE '~' OR Примечание LIKE @Pattern ESCAPE '~')
+        )
+        SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, Total
+        FROM Stores WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
+        """;
+
     /// <summary>DS_person. Все видимые каталоги темы либо все темы каталога, включая ещё не связанные.</summary>
     internal const string SELECT_ThemeComposition = """
         SELECT c.КодКаталога AS CatalogId, c.Каталог AS Catalog,
