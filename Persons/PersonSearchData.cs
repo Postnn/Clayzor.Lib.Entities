@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using Clayzor.Lib.DALC;
 using Dapper;
+using Microsoft.Data.SqlClient;
 
 namespace Clayzor.Lib.Entities.Persons;
 
@@ -61,13 +62,20 @@ public static class PersonSearchData
         parameters.Add("__start", checked((request.PageNumber - 1) * request.PageSize + 1));
         parameters.Add("__end", checked(request.PageNumber * request.PageSize));
         var sql = string.Format(SQLQueries.EXEC_PersonSearchPage, orderBy);
-        return await db.RunDbAsync(async connection =>
+        return await db.RunDbAsync(sql, parameters, async connection =>
         {
-            using var result = await connection.QueryMultipleAsync(new CommandDefinition(
-                sql, parameters, cancellationToken: cancellationToken));
-            var total = await result.ReadSingleAsync<int>();
-            var rows = (await result.ReadAsync<PersonSearchRow>()).AsList();
-            return new PersonSearchDataResult(rows, total);
+            try
+            {
+                using var result = await connection.QueryMultipleAsync(new CommandDefinition(
+                    sql, parameters, cancellationToken: cancellationToken));
+                var total = await result.ReadSingleAsync<int>();
+                var rows = (await result.ReadAsync<PersonSearchRow>()).AsList();
+                return new PersonSearchDataResult(rows, total);
+            }
+            catch (SqlException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
         });
     }
 
@@ -79,8 +87,17 @@ public static class PersonSearchData
         cancellationToken.ThrowIfCancellationRequested();
         var parameters = query.ToParameters();
         parameters.Add("PersonId", id);
-        return await db.RunDbAsync(async connection =>
-            await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-                SQLQueries.EXEC_PersonSearchCanSelect, parameters, cancellationToken: cancellationToken)) == 1);
+        return await db.RunDbAsync(SQLQueries.EXEC_PersonSearchCanSelect, parameters, async connection =>
+        {
+            try
+            {
+                return await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                    SQLQueries.EXEC_PersonSearchCanSelect, parameters, cancellationToken: cancellationToken)) == 1;
+            }
+            catch (SqlException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+        });
     }
 }
