@@ -2255,6 +2255,43 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         ORDER BY __row;
         """;
 
+    /// <summary>Проверяет выбранный ID за одно выполнение процедуры с исходными фильтрами. Параметр: PersonId.</summary>
+    public const string EXEC_PersonSearchCanSelect = """
+        CREATE TABLE #PersonSearch (
+            КодЛица int NOT NULL, -- идентификатор лица
+            Кличка nvarchar(1000) NULL, -- псевдоним лица
+            ИНН nvarchar(50) NULL -- ИНН лица
+        );
+        INSERT INTO #PersonSearch (КодЛица, Кличка, ИНН)
+        EXEC dbo.sp_Лица_Поиск
+            @Search = @Search,
+            @PersonWhereSearch = @PersonWhereSearch,
+            @PersonHowSearch = @PersonHowSearch,
+            @PersonType = @PersonType,
+            @PersonBProject = @PersonBProject,
+            @PersonSubBProject = @PersonSubBProject,
+            @PersonAllBProject = @PersonAllBProject,
+            @PersonCheck = @PersonCheck,
+            @PersonOPForma = @PersonOPForma,
+            @PersonThemes = @PersonThemes,
+            @PersonUsers = @PersonUsers,
+            @PersonSubThemes = @PersonSubThemes,
+            @PersonArea = @PersonArea,
+            @PersonTUnion = @PersonTUnion,
+            @PersonLink = @PersonLink,
+            @PersonLinkType = @PersonLinkType,
+            @PersonLinkValidAt = @PersonLinkValidAt,
+            @PersonSignType = @PersonSignType,
+            @PersonValidAt = @PersonValidAt,
+            @PersonForSend = @PersonForSend,
+            @PersonAdvSearch = @PersonAdvSearch,
+            @PersonSelectTop = @PersonSelectTop,
+            @PersonEmployee = @PersonEmployee;
+        SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM #PersonSearch WHERE КодЛица = @PersonId -- проверяемый идентификатор
+        ) THEN 1 ELSE 0 END;
+        """;
+
     /// <summary>Краткие сведения лица для подсказки. Параметр: PersonId.</summary>
     public const string SELECT_PersonInfo = """
         SELECT КодЛица AS Id, -- идентификатор лица

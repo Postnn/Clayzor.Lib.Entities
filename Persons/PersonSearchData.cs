@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using Clayzor.Lib.DALC;
 using Dapper;
+using Microsoft.Data.SqlClient;
 
 namespace Clayzor.Lib.Entities.Persons;
 
@@ -61,28 +62,42 @@ public static class PersonSearchData
         parameters.Add("__start", checked((request.PageNumber - 1) * request.PageSize + 1));
         parameters.Add("__end", checked(request.PageNumber * request.PageSize));
         var sql = string.Format(SQLQueries.EXEC_PersonSearchPage, orderBy);
-        return await db.RunDbAsync(async connection =>
+        return await db.RunDbAsync(sql, parameters, async connection =>
         {
-            using var result = await connection.QueryMultipleAsync(new CommandDefinition(
-                sql, parameters, cancellationToken: cancellationToken));
-            var total = await result.ReadSingleAsync<int>();
-            var rows = (await result.ReadAsync<PersonSearchRow>()).AsList();
-            return new PersonSearchDataResult(rows, total);
+            try
+            {
+                using var result = await connection.QueryMultipleAsync(new CommandDefinition(
+                    sql, parameters, cancellationToken: cancellationToken));
+                var total = await result.ReadSingleAsync<int>();
+                var rows = (await result.ReadAsync<PersonSearchRow>()).AsList();
+                return new PersonSearchDataResult(rows, total);
+            }
+            catch (SqlException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
         });
     }
 
-    /// <summary>Проверяет ID по свежему чтению того же исходного фильтра перед выбором.</summary>
+    /// <summary>Проверяет ID одним свежим выполнением той же процедуры и исходного фильтра.</summary>
     public static async Task<bool> CanSelectAsync(DbManager db, PersonSearchQuery query, int id,
         CancellationToken cancellationToken = default)
     {
         if (id <= 0) return false;
-        const int pageSize = 100;
-        for (var page = 1; ; page++)
+        cancellationToken.ThrowIfCancellationRequested();
+        var parameters = query.ToParameters();
+        parameters.Add("PersonId", id);
+        return await db.RunDbAsync(SQLQueries.EXEC_PersonSearchCanSelect, parameters, async connection =>
         {
-            var result = await SearchAsync(db, query,
-                new PersonSearchPageRequest(page, pageSize, PersonSearchSortField.Nickname, false), cancellationToken);
-            if (result.Rows.Any(row => row.Id == id)) return true;
-            if (result.Rows.Count == 0 || page >= (int)Math.Ceiling((double)result.TotalCount / pageSize)) return false;
-        }
+            try
+            {
+                return await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                    SQLQueries.EXEC_PersonSearchCanSelect, parameters, cancellationToken: cancellationToken)) == 1;
+            }
+            catch (SqlException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+        });
     }
 }

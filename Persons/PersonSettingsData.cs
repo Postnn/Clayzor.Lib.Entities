@@ -34,9 +34,19 @@ public static class PersonSettingsData
         {
             try
             {
-                await db.RunDbAsync(connection => connection.ExecuteAsync(new CommandDefinition(
-                    SQLQueries.INSERT_PersonPreference, new { Clid = clid, change.Name, change.Value },
-                    cancellationToken: cancellationToken)));
+                var parameters = new { Clid = clid, change.Name, change.Value };
+                await db.RunDbAsync(SQLQueries.INSERT_PersonPreference, parameters, async connection =>
+                {
+                    try
+                    {
+                        return await connection.ExecuteAsync(new CommandDefinition(
+                            SQLQueries.INSERT_PersonPreference, parameters, cancellationToken: cancellationToken));
+                    }
+                    catch (SqlException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+                });
                 saved.Add(change.Name);
             }
             catch (SqlException error)

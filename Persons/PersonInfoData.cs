@@ -63,6 +63,18 @@ public static class PersonInfoData
             contacts.OrderBy(row => row.Order).ToArray());
     }
 
+    /// <summary>Возвращает только псевдоним после проверки доступа, без контактов и данных сотрудника.</summary>
+    public static async Task<string?> ReadNameAsync(DbManager persons, int personId,
+        CancellationToken cancellationToken = default)
+    {
+        if (personId <= 0) return null;
+        var access = await PersonAccessData.ReadSnapshotAsync(persons, personId, cancellationToken);
+        if (access is null || access.Level == PersonAccessLevel.None) return null;
+        var person = (await persons.QueryRequiredAsync<PersonRow>(SQLQueries.SELECT_PersonInfo,
+            new { PersonId = personId }, cancellationToken)).SingleOrDefault();
+        return person?.Name;
+    }
+
     /// <summary>Возвращает последний логотип только при доступе к лицу.</summary>
     public static async Task<byte[]?> ReadLogotypeAsync(DbManager persons, int personId,
         CancellationToken cancellationToken = default)
