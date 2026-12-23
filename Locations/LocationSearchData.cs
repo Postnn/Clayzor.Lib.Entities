@@ -111,7 +111,7 @@ public static class LocationSearchData
             SELECT _src.*, ROW_NUMBER() OVER (ORDER BY {orderBy}) AS _rn
             FROM ({source}) _src
             {where}
-        ) _p WHERE _rn BETWEEN @__start AND @__end;
+        ) _p WHERE _rn BETWEEN @__start AND @__end ORDER BY _rn;
         """;
     }
 
@@ -119,13 +119,36 @@ public static class LocationSearchData
         DbManager db, string sourceSql, int id, string orderBy, int page, int size,
         string? whereClause, DynamicParameters? parameters, CancellationToken ct)
     {
+        page = Math.Max(1, page);
+        size = Math.Clamp(size, 1, 999);
         parameters ??= new DynamicParameters();
         parameters.Add("LocationId", id);
-        parameters.Add("__start", (page - 1) * size + 1);
-        parameters.Add("__end", page * size);
-        var total = await db.QueryRequiredAsync<int>(SQLQueries.SELECT_LocationGridCount(sourceSql.Trim().TrimEnd(';'), whereClause), parameters, ct);
-        var rows = await db.QueryRequiredAsync<T>(BuildPageSql(sourceSql, orderBy, whereClause), parameters, ct);
-        return new(rows.AsList(), total.First());
+        // Розетка может дать несколько строк после обоих LEFT JOIN.
+        var keys = typeof(T) == typeof(LocationSocketRow) ? new[] { "Id", "PhoneId", "NetworkId" }
+            : typeof(T) == typeof(LocationEmployeeRow) ? ["Id", "PrinterLocationId"]
+            : typeof(T) == typeof(LocationEquipmentRow) ? ["Id", "EmployeeId", "Equipment", "LocationNotes"]
+            : new[] { "Id" };
+        var ordered = orderBy.Split(',', StringSplitOptions.TrimEntries)
+            .Select(part => part.Split(' ')[0]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        orderBy = string.Join(", ", new[] { orderBy }.Concat(keys.Where(key => !ordered.Contains(key))));
+        var countSql = SQLQueries.SELECT_LocationGridCount(sourceSql.Trim().TrimEnd(';'), whereClause);
+        var pageSql = BuildPageSql(sourceSql, orderBy, whereClause);
+        // Между COUNT и SELECT выдача может измениться. Один пересчёт с новыми границами.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var total = (await db.QueryRequiredAsync<int>(countSql, parameters, ct)).Single();
+            ct.ThrowIfCancellationRequested();
+            if (attempt > 0) page = Math.Min(page, total > 0 ? (total - 1) / size + 1 : 1);
+            long offset = (page - 1L) * size;
+            parameters.Add("__start", offset + 1);
+            parameters.Add("__end", offset + size);
+            var rows = (await db.QueryRequiredAsync<T>(pageSql, parameters, ct)).AsList();
+            ct.ThrowIfCancellationRequested();
+            if (total == 0 ? rows.Count == 0 : offset < total && rows.Count == Math.Min(size, total - offset))
+                return new(rows, total);
+        }
+        throw new LocationRuleException("Состав списка изменился во время загрузки. Повторите загрузку.");
     }
 
     private static async Task<IReadOnlyList<object?>> ReadDistinctValuesAsync(
