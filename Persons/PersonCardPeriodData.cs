@@ -26,9 +26,13 @@ public static class PersonCardPeriodData
         DateTime? from, DateTime? to, CancellationToken cancellationToken = default)
     {
         if (personId <= 0) return null;
+        var openStart = new DateTime(1980, 1, 1);
+        var openEnd = new DateTime(2050, 1, 1);
+        if (from is { } start && (start.Date < openStart || start.Date >= openEnd) ||
+            to is { } end && (end.Date < openStart || end.Date > openEnd) ||
+            from.HasValue && to.HasValue && from.Value.Date > to.Value.Date) return null;
         var access = await PersonAccessData.ReadSnapshotAsync(db, personId, cancellationToken);
         if (access is null || access.Level == PersonAccessLevel.None) return null;
-        var openEnd = new DateTime(2050, 1, 1);
         DateTime? exclusiveTo = !to.HasValue || to.Value.Date >= openEnd ? null : to.Value.Date.AddDays(1);
         var rows = await db.QueryRequiredAsync<PersonCardPeriodRow>(SQLQueries.SELECT_PersonCardFreePeriod,
             new { PersonId = personId, From = from?.Date, To = exclusiveTo }, cancellationToken);

@@ -34,6 +34,7 @@ public static class PersonCompositeSaveData
             async connection =>
             {
                 using var transaction = connection.BeginTransaction();
+                var rollbackAttempted = false;
                 try
                 {
                     var personId = request.Card.КодЛица;
@@ -42,11 +43,11 @@ public static class PersonCompositeSaveData
                         var person = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
                             request.Card.WithAction(SaveAction.РедактироватьЛицо), currentUser,
                             request.Confirmation, false, cancellationToken);
-                        if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person);
+                        if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person, ref rollbackAttempted);
                     }
                     var card = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
                         request.Card, currentUser, request.Confirmation, request.RequisitesOperation, cancellationToken);
-                    if (card.Status != PersonSaveStatus.Saved) return Rollback(transaction, card);
+                    if (card.Status != PersonSaveStatus.Saved) return Rollback(transaction, card, ref rollbackAttempted);
                     personId = card.NewId;
 
                     if (request.Types is not null)
@@ -55,7 +56,7 @@ public static class PersonCompositeSaveData
                         var result = await PersonTypeWriteData.SaveInTransactionAsync(connection, transaction,
                             types, cancellationToken);
                         if (result is not (PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges))
-                            return Rollback(transaction, Failure(result == PersonTypeSaveStatus.Conflict, "Types"));
+                            return Rollback(transaction, Failure(result == PersonTypeSaveStatus.Conflict, "Types"), ref rollbackAttempted);
                     }
                     if (request.ResponsibleEmployees is not null)
                     {
@@ -63,7 +64,7 @@ public static class PersonCompositeSaveData
                         var result = await ResponsibleEmployeeWriteData.MergeInTransactionAsync(connection,
                             transaction, responsible, cancellationToken);
                         if (result is not (ResponsibleWriteStatus.Saved or ResponsibleWriteStatus.NoChanges))
-                            return Rollback(transaction, Failure(result == ResponsibleWriteStatus.Conflict, "ResponsibleEmployees"));
+                            return Rollback(transaction, Failure(result == ResponsibleWriteStatus.Conflict, "ResponsibleEmployees"), ref rollbackAttempted);
                     }
                     if (request.EmployerId is int employerId)
                     {
@@ -71,24 +72,32 @@ public static class PersonCompositeSaveData
                             employerId, personId, null, null, "", 0, employerId, true, null);
                         var result = await PersonLinkData.SaveInTransactionAsync(connection, transaction, link, cancellationToken);
                         if (result.Status is not (PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges))
-                            return Rollback(transaction, Failure(result.Status == PersonLinkWriteStatus.Conflict, "EmployerLink"));
+                            return Rollback(transaction, Failure(result.Status == PersonLinkWriteStatus.Conflict, "EmployerLink"), ref rollbackAttempted);
                     }
                     try { transaction.Commit(); }
                     catch (Exception commitError)
                     {
                         Exception? rollbackError = null;
-                        try { transaction.Rollback(); }
-                        catch (Exception error) { rollbackError = error; }
+                        if (!rollbackAttempted)
+                        {
+                            rollbackAttempted = true;
+                            try { transaction.Rollback(); }
+                            catch (Exception error) { rollbackError = error; }
+                        }
                         throw new PersonSaveUnknownOutcomeException("Commit", commitError, rollbackError);
                     }
                     return new(PersonSaveStatus.Saved, personId, [], "Complete");
                 }
                 catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
                 {
-                    try { transaction.Rollback(); }
-                    catch (Exception rollbackError)
+                    if (!rollbackAttempted)
                     {
-                        throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                        rollbackAttempted = true;
+                        try { transaction.Rollback(); }
+                        catch (Exception rollbackError)
+                        {
+                            throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                        }
                     }
                     throw;
                 }
@@ -108,9 +117,21 @@ public static class PersonCompositeSaveData
         new(conflict ? PersonSaveStatus.Conflict : PersonSaveStatus.Denied, 0, [], stage);
 
     private static PersonSaveOperationResult Rollback(System.Data.Common.DbTransaction transaction,
-        PersonSaveOperationResult result)
+        PersonSaveOperationResult result, ref bool rollbackAttempted)
     {
-        transaction.Rollback();
+        if (!rollbackAttempted)
+        {
+            try
+            {
+                rollbackAttempted = true;
+                transaction.Rollback();
+            }
+            catch (Exception rollbackError)
+            {
+                throw new PersonSaveUnknownOutcomeException(result.Stage,
+                    new InvalidOperationException($"Операция отклонена: {result.Status}."), rollbackError);
+            }
+        }
         return result with { NewId = 0 };
     }
 }

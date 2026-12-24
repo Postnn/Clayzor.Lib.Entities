@@ -40,6 +40,7 @@ public static class PersonCardSaveData
             async connection =>
             {
                 using var transaction = connection.BeginTransaction();
+                var rollbackAttempted = false;
                 try
                 {
                     var result = await SaveInTransactionAsync(connection, transaction, request, employee,
@@ -50,20 +51,43 @@ public static class PersonCardSaveData
                         catch (Exception commitError)
                         {
                             Exception? rollbackError = null;
-                            try { transaction.Rollback(); }
-                            catch (Exception error) { rollbackError = error; }
+                            if (!rollbackAttempted)
+                            {
+                                rollbackAttempted = true;
+                                try { transaction.Rollback(); }
+                                catch (Exception error) { rollbackError = error; }
+                            }
                             throw new PersonSaveUnknownOutcomeException("Commit", commitError, rollbackError);
                         }
                     }
-                    else transaction.Rollback();
+                    else
+                    {
+                        try
+                        {
+                            if (!rollbackAttempted)
+                            {
+                                rollbackAttempted = true;
+                                transaction.Rollback();
+                            }
+                        }
+                        catch (Exception rollbackError)
+                        {
+                            throw new PersonSaveUnknownOutcomeException(result.Stage,
+                                new InvalidOperationException($"Операция отклонена: {result.Status}."), rollbackError);
+                        }
+                    }
                     return result;
                 }
                 catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
                 {
-                    try { transaction.Rollback(); }
-                    catch (Exception rollbackError)
+                    if (!rollbackAttempted)
                     {
-                        throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                        rollbackAttempted = true;
+                        try { transaction.Rollback(); }
+                        catch (Exception rollbackError)
+                        {
+                            throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                        }
                     }
                     throw;
                 }
