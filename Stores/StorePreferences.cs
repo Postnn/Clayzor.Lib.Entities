@@ -17,12 +17,18 @@ public interface IStorePreferences
 }
 
 /// <summary>Тот же механизм vwНастройки, что и у Persons. Контекст SQL определяет владельца.</summary>
-public sealed class StorePreferences(DbManager users, Employee actor) : IStorePreferences
+public sealed class StorePreferences(DbManager users, Employee actor, Func<Task<string?>>? principal = null) : IStorePreferences
 {
     private sealed class Row
     {
         public string Name { get; set; } = "";
         public string? Value { get; set; }
+        public string? Inherited { get; set; }
+    }
+
+    internal sealed class Snapshot : Dictionary<string,string>
+    {
+        internal string? InheritedChecks { get; set; }
     }
 
     private void Check(StoreOwner owner)
@@ -36,10 +42,13 @@ public sealed class StorePreferences(DbManager users, Employee actor) : IStorePr
     {
         Check(owner);
         var keys = StorePreferenceSession.Keys(owner.Selection);
-        var result = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var result = new Snapshot();
         foreach (var row in await users.QueryRequiredAsync<Row>(SQLQueries.SELECT_StorePreferences,
             new { Clid = owner.Client, Keys = keys }, token))
+        {
             if (row.Value != null && keys.Contains(row.Name)) result[row.Name] = row.Value;
+            if (row.Name == "StoreSrchChecked") result.InheritedChecks = row.Inherited;
+        }
         return result;
     }
 
@@ -50,8 +59,15 @@ public sealed class StorePreferences(DbManager users, Employee actor) : IStorePr
         if (owner.Selection || !StorePreferenceSession.Keys(false).Contains(key))
             throw new InvalidOperationException("Запись параметра запрещена.");
         var args = new { Clid = owner.Client, Name = key, Value = value };
-        await users.RunDbAsync(SQLQueries.INSERT_PersonPreference, args, connection =>
-            connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_PersonPreference, args, cancellationToken: token)));
+        if (principal == null) throw new UnauthorizedAccessException("Не подтверждён сотрудник.");
+        var login = await principal();
+        await users.RunDbAsync(SQLQueries.INSERT_PersonPreference, args, async connection =>
+        {
+            var current = await Employee.GetCurrentAsync(connection,null,login,token);
+            if (current?.Id != owner.Employee)
+                throw new UnauthorizedAccessException("Сотрудник изменился. Настройки не сохранены.");
+            return await connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_PersonPreference, args, cancellationToken: token));
+        });
     }
 }
 
@@ -86,7 +102,7 @@ public sealed class StorePreferenceSession(IStorePreferences data)
             var words = pair.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (words[0].StartsWith("Склады.",StringComparison.Ordinal)) words[0] = words[0]["Склады.".Length..];
             if (words.Length != 2 || words[1] is not ("ASC" or "DESC") ||
-                words[0] is not ("Склад" or "КодСклада" or "IBAN" or "Филиал" or "Примечание" or "От" or "По")) return "";
+                !SQLQueries.StoreSortFields.ContainsKey(words[0])) return "";
             if (!fields.Any(x => x.StartsWith(words[0] + " ", StringComparison.Ordinal))) fields.Add(string.Join(" ", words));
             if (fields.Count == 4) break;
         }
@@ -97,6 +113,9 @@ public sealed class StorePreferenceSession(IStorePreferences data)
     private StoreOwner? _owner;
     private readonly Dictionary<string,string> _changes = [];
     private bool _saving, _uncertain;
+    /// <summary>Удаление последнего флага восстановило бы непустой общий отбор.</summary>
+    public bool InheritsChecks { get; private set; }
+
     /// <summary>Принятые значения, включая намеренную пустую строку.</summary>
     public IReadOnlyDictionary<string,string> Values { get; private set; } = new Dictionary<string,string>();
 
@@ -111,6 +130,7 @@ public sealed class StorePreferenceSession(IStorePreferences data)
         try { rows = await data.LoadAsync(owner, token); }
         catch (Exception) when (version != _version) { return false; }
         if (version != _version || token.IsCancellationRequested) return false;
+        InheritsChecks = rows is StorePreferences.Snapshot snapshot && !string.IsNullOrWhiteSpace(snapshot.InheritedChecks);
         Values = rows.Where(x => Keys(owner.Selection).Contains(x.Key)).ToDictionary();
         _owner = owner;
         return true;
@@ -120,7 +140,12 @@ public sealed class StorePreferenceSession(IStorePreferences data)
     public void Edit(string key, string value)
     {
         if (_owner is not { Selection:false } || _saving || _uncertain || !Keys(false).Contains(key)) return;
-        if (key == "StoreSrchSort") value = Sort(value);
+        if (key == "StoreSrchSort")
+        {
+            var normalized = Sort(value);
+            if (value.Length > 0 && normalized.Length == 0) return;
+            value = normalized;
+        }
         if (Values.GetValueOrDefault(key) == value) _changes.Remove(key);
         else _changes[key] = value;
     }

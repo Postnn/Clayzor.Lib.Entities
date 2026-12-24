@@ -10,10 +10,13 @@ public static class SQLQueries
 {
     /// <summary>DS_user, личные настройки Stores и общий default.</summary>
     internal const string SELECT_StorePreferences = """
-        SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
+        SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value,
+               ISNULL(common.Значение,p.ЗначениеПоУмолчанию) AS Inherited
         FROM dbo.НастройкиПараметры p
         LEFT JOIN dbo.vwНастройки s ON s.Параметр=p.Параметр
           AND s.КодНастройкиКлиента IN (0,@Clid) AND s.КодНастройкиОбщей=0
+        LEFT JOIN dbo.vwНастройки common ON common.Параметр=p.Параметр AND @Clid<>0
+          AND common.КодНастройкиКлиента=0 AND common.КодНастройкиОбщей=0
         WHERE p.Параметр IN @Keys
         ORDER BY p.Параметр, s.КодНастройкиКлиента
         """;
@@ -30,27 +33,30 @@ public static class SQLQueries
                 JOIN dbo.Ресурсы r ON r.КодРесурса=s.КодРесурса
                 LEFT JOIN dbo.vwЛица k ON k.КодЛица=s.КодХранителя
                 LEFT JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
-                WHERE (@Manager IS NULL OR s.КодРаспорядителя=@Manager)
+                WHERE ((@Manager IS NULL OR s.КодРаспорядителя=@Manager)
+                    AND (@HasManagers=0 OR s.КодРаспорядителя IN @Managers)
+                    OR (@AddVirtual=1 AND s.КодРаспорядителя IS NULL))
+                  AND (@HasTypes=0 OR s.КодТипаСклада IN @Types)
                   AND (@Resource IS NULL OR s.КодРесурса=@Resource)
                   AND (@GroupId IS NULL OR (ABS(@GroupId)=2 AND s.КодТипаСклада>=20)
                     OR (ABS(@GroupId)=1 AND s.КодТипаСклада BETWEEN 1 AND 9)
-                    OR (@GroupId<0 AND s.КодТипаСклада=-1 AND s.КодСклада<0 AND s.КодРесурса=ABS(@GroupId)))
+                    OR (@GroupId<0 AND s.КодТипаСклада=-1 AND s.КодСклада<0 AND s.КодРесурса=@VirtualResource))
                   AND (@Day IS NULL OR ((s.От IS NULL OR s.От<=@Day) AND (s.До IS NULL OR s.До>@Day)
                     AND (s.КодХранителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) WHERE КодЛица=s.КодХранителя))
                     AND (s.КодРаспорядителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) WHERE КодЛица=s.КодРаспорядителя))))
                 """,
             Stores.StoreCatalog.Type => """
                 SELECT КодТипаСклада Id, ТипСклада Name, КорневойРесурс Root FROM dbo.ТипыСкладов
-                WHERE (@GroupId IS NULL OR (ABS(@GroupId)=2 AND КодТипаСклада>20)
+                WHERE (@GroupId IS NULL OR (ABS(@GroupId)=2 AND КодТипаСклада>=20)
                     OR (ABS(@GroupId)=1 AND КодТипаСклада BETWEEN 1 AND 9) OR (@GroupId<0 AND КодТипаСклада=-1))
                 """,
             Stores.StoreCatalog.Resource => """
                 SELECT r.КодРесурса Id,r.РесурсРус Name FROM dbo.Ресурсы r
-                WHERE EXISTS (SELECT 1 FROM dbo.Ресурсы a WHERE a.КодРесурса IN @Ids AND a.L<=r.L AND a.R>=r.R)
+                WHERE @NoDependency=1 OR EXISTS (SELECT 1 FROM dbo.Ресурсы a WHERE a.КодРесурса IN @Ids AND a.L<=r.L AND a.R>=r.R)
                 """,
             Stores.StoreCatalog.Storage => "SELECT КодМестаХранения Id,МестоХранения Name FROM dbo.МестаХранения",
             Stores.StoreCatalog.Department => """
-                SELECT КодПодразделенияЛица Id,Подразделение Name FROM dbo.vwПодразделенияЛиц WHERE КодЛица IN @Ids
+                SELECT КодПодразделенияЛица Id,Подразделение Name FROM dbo.vwПодразделенияЛиц WHERE @NoDependency=1 OR КодЛица IN @Ids
                 """,
             Stores.StoreCatalog.Agreement => """
                 SELECT d.КодДокумента Id,d.НазваниеДокумента Name FROM dbo.vwДокументы d
@@ -58,8 +64,8 @@ public static class SQLQueries
                     LEFT JOIN dbo.ТипыДокументов p ON p.КодТипаДокумента=c.Parent
                     JOIN dbo.ТипыДокументов t ON t.L>=ISNULL(p.L,c.L) AND t.R<=ISNULL(p.R,c.R)
                     WHERE c.КодТипаДокумента IN @Kinds AND t.КодТипаДокумента=d.КодТипаДокумента)
-                  AND (SELECT COUNT(DISTINCT x.КодЛица) FROM dbo.vwЛицаДокументов x
-                    WHERE x.КодДокумента=d.КодДокумента AND x.КодЛица IN @Ids)>=@Required
+                  AND (@NoDependency=1 OR (SELECT COUNT(DISTINCT x.КодЛица) FROM dbo.vwЛицаДокументов x
+                    WHERE x.КодДокумента=d.КодДокумента AND x.КодЛица IN @Ids)>=@Required)
                 """,
             _ => throw new ArgumentOutOfRangeException(nameof(catalog))
         };
@@ -69,6 +75,19 @@ public static class SQLQueries
             (store ? " OR q.Iban LIKE @Search ESCAPE '~'" : "") + ") ORDER BY " +
             (store ? "q.Keeper," : "") + "q.Name,q.Id";
     }
+    /// <summary>Допустимые поля SearchResult.xslt и локальный код. Подзапросы не меняют множество строк.</summary>
+    internal static readonly IReadOnlyDictionary<string,string> StoreSortFields = new Dictionary<string,string>
+    {
+        ["Склад"]="Склад", ["IBAN"]="IBAN", ["КодСклада"]="КодСклада", ["Филиал"]="Филиал",
+        ["Примечание"]="Примечание", ["От"]="От", ["По"]="До",
+        ["ТипыСкладов.ТипСклада"]="(SELECT t.ТипСклада FROM dbo.ТипыСкладов t WHERE t.КодТипаСклада=s.КодТипаСклада)",
+        ["МестоХранения"]="(SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=s.КодМестаХранения)",
+        ["Ресурсы.РесурсРус"]="(SELECT r.РесурсРус FROM dbo.Ресурсы r WHERE r.КодРесурса=s.КодРесурса)",
+        ["Хранитель"]="(SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=s.КодХранителя)",
+        ["Распорядитель"]="(SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=s.КодРаспорядителя)",
+        ["ПодразделениеРаспорядителя"]="(SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=s.КодПодразделенияРаспорядителя)"
+    };
+
     /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>
     internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy)
     {
@@ -184,7 +203,12 @@ public static class SQLQueries
                 }
             }
         }
-        var sort = Stores.StorePreferenceSession.Sort(f.Sort).Replace("По ","До ");
+        var keys = Stores.StorePreferenceSession.Sort(f.Sort).Split(", ",StringSplitOptions.RemoveEmptyEntries);
+        var sort = string.Join(", ",keys.Select(key =>
+        {
+            var parts = key.Split(' ');
+            return StoreSortFields[parts[0]] + (parts[1] == "DESC" ? " DESC" : " ASC");
+        }));
         if (sort == "") sort = "Склад";
         if (!sort.Contains("КодСклада")) sort += ", КодСклада";
         return SELECT_StoreDirectoryPage.Replace("/*sort*/",sort).Replace("/*filters*/",
@@ -200,7 +224,7 @@ public static class SQLQueries
             FROM dbo.vwСклады s
             WHERE КодСклада NOT IN @Excluded
               AND (@FilterTypes=0 OR КодТипаСклада IN @Types)
-              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1 AND КодСклада<0 AND КодРесурса=CASE WHEN @Kind=-2 THEN 2 ELSE 1 END)
+              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1 AND КодСклада<0 AND КодРесурса=@VirtualResource)
                    OR (@Kind IN (2,-2) AND КодТипаСклада>20)
                    OR (@Kind NOT IN (2,-2) AND КодТипаСклада BETWEEN 1 AND 9))
               /*filters*/

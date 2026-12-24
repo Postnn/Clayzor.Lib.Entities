@@ -27,7 +27,8 @@ public enum StoreCatalog
 
 /// <summary>Ids обозначает корни, компании или стороны в зависимости от справочника.</summary>
 public sealed record StoreScope(StoreCatalog Catalog, int[] Ids, int[] Selected, int? GroupId = null,
-    int? Manager = null, int? Resource = null, DateTime? Day = null, int? CardType = null);
+    int? Manager = null, int? Resource = null, DateTime? Day = null, int? CardType = null,
+    int[]? Types = null, int[]? Managers = null, bool AddVirtual = false, bool NoDependency = false);
 
 /// <summary>Строка справочника.</summary>
 public sealed record StoreOption
@@ -59,18 +60,8 @@ public sealed record StoreOption
 /// <summary>Общее ограничение списка и проверки принятого результата.</summary>
 public static class StoreLookup
 {
-    /// <summary>ТипыДокументов.КодТипаДокумента, V4 Enums/Docs.cs.</summary>
-    private enum ТипыДокументов
-    {
-        /// <summary>Договор оказания услуг.</summary>
-        Договор_оказания_услуг = 2304,
-        /// <summary>Договор хранения.</summary>
-        Договор_хранения = 2308,
-        /// <summary>Договор транспортировки.</summary>
-        Договор_транспортировки = 2310,
-        /// <summary>Договор подряда.</summary>
-        Договор_подряда = 2311
-    }
+    internal static int VirtualResource(int? group) =>
+        (int)(group is -2 or 2 ? Ресурсы.Товары : Ресурсы.Деньги);
 
     private sealed record KeeperFilter : PersonSimpleLookupFilter;
 
@@ -82,9 +73,19 @@ public static class StoreLookup
         if (actor.Id <= 0) throw new UnauthorizedAccessException();
         var ids = scope.Ids.Distinct().ToArray();
         var selected = scope.Selected.ToArray();
-        if (limit is <1 or >500 || scope.Ids.Length > 500 || selected.Length > 500 || ids.Any(x => x <= 0)
+        var types = scope.Types?.ToArray();
+        var managers = scope.Managers?.ToArray();
+        var dependent = scope.Catalog is StoreCatalog.Department or StoreCatalog.Agreement or StoreCatalog.Resource;
+        if (types is { Length: 0 or >500 } || managers is { Length: 0 or >500 }
+            || types?.Any(x => x != -1 && x <= 0) == true || managers?.Any(x => x <= 0) == true
+            || managers != null && scope.Manager != null
+            || scope.AddVirtual && managers == null && scope.Manager == null
+            || (types != null || managers != null || scope.AddVirtual) && scope.Catalog != StoreCatalog.Store
+            || scope.NoDependency && (!dependent || scope.CardType.HasValue)
+            || dependent && (ids.Length == 0) != scope.NoDependency)
+            throw new FormatException("Не определено ограничение справочника.");
+        if (limit is <1 or >501 || scope.Ids.Length > 500 || selected.Length > 500 || ids.Any(x => x <= 0)
             || scope.GroupId is not (null or -2 or -1 or 1 or 2) || scope.Manager <= 0 || scope.Resource <= 0
-            || scope.Catalog is StoreCatalog.Department or StoreCatalog.Agreement or StoreCatalog.Resource && ids.Length == 0
             || scope.Catalog != StoreCatalog.Store && (scope.Manager != null || scope.Resource != null || scope.Day != null)
             || scope.GroupId != null && scope.Catalog is not (StoreCatalog.Store or StoreCatalog.Type)
             || scope.CardType != null && scope.Catalog != StoreCatalog.Agreement
@@ -106,9 +107,12 @@ public static class StoreLookup
             ? documents ?? throw new InvalidOperationException("Нет подключения к документам.") : persons;
         var search = id != null || text.Length == 0 ? "" : "%" + text.Replace("~","~~").Replace("%","~%").Replace("_","~_").Replace("[","~[") + "%";
         var args = new { Id=id, Ids=ids, Selected=selected, Take=id == null ? limit : 1, Search=search,
-            scope.GroupId, scope.Manager, scope.Resource, Day=scope.Day?.Date,
+            scope.GroupId, scope.Manager, scope.Resource, Day=scope.Day?.Date, scope.AddVirtual, scope.NoDependency,
+            VirtualResource=VirtualResource(scope.GroupId), HasManagers=managers != null, Managers=managers ?? [],
+            HasTypes=types != null, Types=types ?? [],
             Required=scope.CardType.HasValue ? ids.Length : 1,
-            Kinds=Enum.GetValues<ТипыДокументов>().Where(x => x != ТипыДокументов.Договор_оказания_услуг || scope.CardType is null or < 11).Select(x => (int)x).ToArray() };
+            Kinds=new[] { ТипыДокументов.Договор_оказания_услуг, ТипыДокументов.Договор_хранения,
+                ТипыДокументов.Договор_транспортировки, ТипыДокументов.Договор_подряда }.Where(x => x != ТипыДокументов.Договор_оказания_услуг || scope.CardType is null or < 11).Select(x => (int)x).ToArray() };
         var rows = await db.QueryRequiredAsync<StoreOption>(SQLQueries.StoreLookupSql(scope.Catalog),args,token);
         token.ThrowIfCancellationRequested();
         return rows.Where(x => (!id.HasValue || x.Id == id) && !selected.Contains(x.Id)).ToArray();

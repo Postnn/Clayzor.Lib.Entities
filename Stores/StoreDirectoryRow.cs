@@ -49,7 +49,7 @@ public sealed class StoreDirectoryRow
         int? code = text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) ? int.Parse(text) : null;
         var literal = text.Replace("~","~~").Replace("%","~%").Replace("_","~_").Replace("[","~[");
         var args = new Dapper.DynamicParameters(
-            new { Excluded = excluded, Kind = kind, Types = types, FilterTypes = types.Length > 0, Code = code, Pattern = text.Length == 0 ? null : $"%{literal}%",
+            new { Excluded = excluded, Kind = kind, VirtualResource = StoreLookup.VirtualResource(kind), Types = types, FilterTypes = types.Length > 0, Code = code, Pattern = text.Length == 0 ? null : $"%{literal}%",
                 Start = (long)(page - 1) * size + 1, Finish = (long)page * size });
         var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null);
         token.ThrowIfCancellationRequested();
