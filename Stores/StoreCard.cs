@@ -41,7 +41,7 @@ public sealed record StoreCard
     /// <summary>Явный признак неизвестного номера.</summary>
     public bool Unknown {get;init;}
     /// <summary>Подпись для одного результата.</summary>
-    public string Caption=>string.Join("/",new[]{Name,Iban}.Where(x=>!string.IsNullOrWhiteSpace(x)));
+    public string Caption=>Unknown && Id>0?$"Счёт #{Id} (номер неизвестен)":string.Join("/",new[]{Name,Iban}.Where(x=>!string.IsNullOrWhiteSpace(x)));
 
     /// <summary>Чтение через представление текущего сотрудника. Нет перехода в создание при отказе.</summary>
     public static async Task<StoreCard> ReadAsync(DbManager persons,Employee actor,int id,CancellationToken token)
