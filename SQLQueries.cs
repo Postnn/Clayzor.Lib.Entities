@@ -8,6 +8,109 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    internal const string StoreReferencesAllowed="""
+        SELECT t.КорневойРесурс AS Root
+        FROM dbo.ТипыСкладов t
+        JOIN dbo.Ресурсы parent ON parent.КодРесурса=t.КорневойРесурс
+        JOIN dbo.Ресурсы child ON child.КодРесурса=@Resource AND child.L>=parent.L AND child.R<=parent.R
+        JOIN dbo.vwЛица manager ON manager.КодЛица=@Manager
+        JOIN dbo.vwЛица keeper ON keeper.КодЛица=@Keeper
+        WHERE t.КодТипаСклада=@Type
+          AND (@Type NOT BETWEEN 1 AND 8 OR keeper.БИК<>'' OR keeper.SWIFT<>'')
+          AND (@Department IS NULL OR EXISTS (SELECT 1 FROM dbo.vwПодразделенияЛиц
+            WHERE КодЛица=@Manager AND КодПодразделенияЛица=@Department))
+          AND (@Storage IS NULL OR EXISTS (SELECT 1 FROM dbo.МестаХранения WHERE КодМестаХранения=@Storage))
+        """;
+
+    private const string StoreActiveCards="""
+        WITH cards AS (
+          SELECT КодЛица,КраткоеНазваниеРус Ru,КраткоеНазваниеЛат En,АдресЮридический Addr,АдресЮридическийЛат AddrEn,КПП
+          FROM dbo.vwКарточкиЮрЛиц WHERE ISNULL(От,'19800101')<=@Day AND ISNULL(До,'20500101')>@Day
+          UNION ALL
+          SELECT КодЛица,LTRIM(RTRIM(ISNULL(ФамилияРус,'')+' '+ISNULL(ИмяРус,'')+' '+ISNULL(ОтчествоРус,''))),
+            LTRIM(RTRIM(ISNULL(ФамилияЛат,'')+' '+ISNULL(ИмяЛат,'')+' '+ISNULL(ОтчествоЛат,''))),
+            АдресЮридический,АдресЮридическийЛат,КПП
+          FROM dbo.vwКарточкиФизЛиц WHERE ISNULL(От,'19800101')<=@Day AND ISNULL(До,'20500101')>@Day
+        ), visible AS (
+          SELECT p.КодЛица Id,c.Ru,c.En,c.Addr,c.AddrEn,p.ИНН Inn,p.ОГРН Ogrn,c.КПП Kpp,p.БИК Bic,p.КорСчет Corr,p.SWIFT Swift
+          FROM dbo.vwЛица p JOIN cards c ON c.КодЛица=p.КодЛица
+          WHERE dbo.fn_Лица_УровеньДоступа(p.КодЛица)>0
+            AND EXISTS(SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) a WHERE a.КодЛица=p.КодЛица)
+        )
+        """;
+    internal const string StoreRequisitesPerson=StoreActiveCards+" SELECT * FROM visible WHERE Id=@Person";
+    internal const string StoreRequisitesAccounts=StoreActiveCards+"""
+         SELECT s.КодСклада Id,s.КодРаспорядителя Manager,s.КодТипаСклада Kind,s.КодРесурса Currency,
+           r.РесурсРус CurrencyName,s.Склад Name,s.IBAN Iban,b.Id Bank,b.Ru,b.En,b.Addr,b.AddrEn,b.Bic,b.Corr,b.Swift
+         FROM dbo.vwСклады s JOIN visible b ON b.Id=s.КодХранителя
+         JOIN dbo.Ресурсы r ON r.КодРесурса=s.КодРесурса
+         WHERE s.КодРаспорядителя=@Person AND EXISTS(SELECT 1 FROM visible WHERE Id=@Person)
+           AND ISNULL(s.От,'19800101')<=@Day AND ISNULL(s.До,'20500101')>@Day
+           AND ((s.КодТипаСклада IN(1,8) AND s.КодРесурса=183) OR s.КодТипаСклада IN(2,3))
+         ORDER BY s.КодСклада
+         """;
+    internal const string StoreRequisitesSigners="""
+        SELECT p.КодЛица Id,p.Кличка Name,CASE WHEN COUNT(*)=1 THEN MAX(l.Описание) ELSE NULL END Post
+        FROM dbo.vwСвязиЛиц l JOIN dbo.vwЛица p ON p.КодЛица=l.КодЛицаПотомка
+        WHERE l.КодЛицаРодителя=@Person AND l.КодТипаСвязиЛиц=1 AND l.Параметр=1
+          AND l.От<=@Day AND l.До>@Day AND dbo.fn_Лица_УровеньДоступа(p.КодЛица)>0
+          AND dbo.fn_Лица_УровеньДоступа(@Person)>0
+        GROUP BY p.КодЛица,p.Кличка ORDER BY p.КодЛица
+        """;
+
+    internal const string StorePlanReports="""
+        SELECT t.КодТипаОтчётаПоСкладам Id,t.ТипОтчётаПоСкладам Name FROM dbo.ТипыОтчётовПоСкладам t
+        WHERE EXISTS(SELECT 1 FROM Инвентаризация.dbo.fn_ТекущиеРоли() x WHERE x.КодРоли IN(t.КодРоли1,t.КодРоли2))
+        ORDER BY t.ТипОтчётаПоСкладам
+        """;
+    internal const string StorePlanRows="""
+        SELECT m.КодСклада Id,m.Порядок Position,m.Склад Name,m.Распорядитель Manager,
+          m.Хранитель Keeper,m.Ресурс Resource,t.ТипСклада Kind,s.От [Start],DATEADD(day,-1,s.До) [End]
+        FROM dbo.vwОтчётыПоСкладам m JOIN dbo.vwСклады s ON s.КодСклада=m.КодСклада
+        JOIN dbo.ТипыСкладов t ON t.КодТипаСклада=s.КодТипаСклада
+        WHERE m.КодТипаОтчётаПоСкладам=@Report ORDER BY m.Порядок,m.КодСклада
+        """;
+    internal const string StorePlanMove="""
+        UPDATE dbo.vwОтчётыПоСкладам SET Порядок=@Position
+        WHERE КодТипаОтчётаПоСкладам=@Report AND КодСклада=@Id AND Порядок=@Previous
+        """;
+
+    internal const string StoreWrite="sp_Лица_InsUpd_Склады";
+    internal const string StoreReportList="""
+        SELECT t.КодТипаОтчётаПоСкладам Id,t.ТипОтчётаПоСкладам Name,
+          CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.vwОтчётыПоСкладам m
+            WHERE m.КодСклада=@Id AND m.КодТипаОтчётаПоСкладам=t.КодТипаОтчётаПоСкладам) THEN 1 ELSE 0 END) Included
+        FROM dbo.ТипыОтчётовПоСкладам t
+        WHERE EXISTS(SELECT 1 FROM Инвентаризация.dbo.fn_ТекущиеРоли() x
+            WHERE x.КодРоли IN(t.КодРоли1,t.КодРоли2) AND x.КодЛица IN(0,@Keeper,@Manager))
+          AND EXISTS(SELECT 1 FROM dbo.Ресурсы a JOIN dbo.Ресурсы b ON a.L<=b.L AND a.R>=b.R
+            WHERE a.КодРесурса=t.КодРесурса AND b.КодРесурса=@Resource)
+        ORDER BY t.КодТипаОтчётаПоСкладам
+        """;
+    internal const string StoreReportAppend="""
+        INSERT dbo.vwОтчётыПоСкладам (КодТипаОтчётаПоСкладам,КодСклада,Порядок)
+        SELECT @Report,@Id,ISNULL(MAX(Порядок),0)+1 FROM dbo.vwОтчётыПоСкладам WITH(UPDLOCK,HOLDLOCK)
+        WHERE КодТипаОтчётаПоСкладам=@Report
+        HAVING COUNT(CASE WHEN КодСклада=@Id THEN 1 END)=0
+        """;
+    internal const string StoreReportRemove="""
+        DELETE FROM dbo.vwОтчётыПоСкладам WHERE КодТипаОтчётаПоСкладам=@Report AND КодСклада=@Id
+        """;
+
+    internal const string StoreAgreementRoles="""
+        SELECT КодЛица1 [First],КодЛица2 [Second],
+          CONVERT(bit,CASE WHEN COALESCE(КодЛица3,КодЛица4,КодЛица5,КодЛица6) IS NULL THEN 0 ELSE 1 END) Other
+        FROM dbo.vwДокументы WHERE КодДокумента=@Id
+        """;
+    internal const string StoreAgreementIds="SELECT DISTINCT КодЛица FROM dbo.vwЛицаДокументов WHERE КодДокумента=@Id";
+    internal const string StoreCardRead="""
+        SELECT КодСклада Id, Склад Name, IBAN Iban, От [Start], DATEADD(day,-1,До) [End],
+            КодТипаСклада [Type], КодМестаХранения Storage, КодРесурса Resource,
+            КодХранителя Keeper, КодРаспорядителя Manager, КодПодразделенияРаспорядителя Department,
+            КодДоговора Agreement, Филиал Branch, Примечание Note, Изменил Editor, Изменено Stamp
+        FROM dbo.vwСклады WHERE КодСклада=@Id
+        """;
+
     /// <summary>DS_user, личные настройки Stores и общий default.</summary>
     internal const string SELECT_StorePreferences = """
         SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value,
