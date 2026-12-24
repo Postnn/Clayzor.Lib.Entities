@@ -2429,6 +2429,74 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
         """;
 
+    /// <summary>Доступное физлицо для Natural. Параметр: PersonId.</summary>
+    internal const string SELECT_NaturalPerson = """
+        SELECT КодЛица AS PersonId, -- код лица
+               Кличка AS Nickname, -- псевдоним
+               КодБизнесПроекта AS BusinessProjectId, -- бизнес-проект
+               КодТерритории AS TerritoryId, -- территория регистрации
+               ИНН AS Inn, -- ИНН с ведущими нулями
+               ОГРН AS Ogrn, -- ОГРН
+               ОКПО AS Okpo, -- ОКПО
+               ДатаРождения AS Birthday, -- календарная дата без смещения
+               Примечание AS Comment, -- примечание
+               Проверено AS Verified, -- исходный серверный признак
+               dbo.fn_Лица_УровеньДоступа(КодЛица) AS AccessLevel, -- фактический уровень для диалога
+               Изменил AS ChangedBy, -- автор последнего изменения
+               Изменено AS ChangedAt -- UTC-дата последнего изменения
+        FROM dbo.vwЛица
+        WHERE КодЛица=@PersonId AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+        """;
+
+    /// <summary>Выбранная версия физлица. Параметр: CardId.</summary>
+    internal const string SELECT_NaturalCard = """
+        SELECT КодКарточкиФизЛица AS CardId, -- код версии
+               КодЛица AS PersonId, -- владелец версии
+               От AS StorageFrom, -- включительное начало
+               До AS StorageTo, -- исключительное окончание
+               КодОргПравФормы AS IncorporationFormId, -- ОПФ
+               ФамилияРус AS LastNameRus, -- фамилия RU
+               ИмяРус AS FirstNameRus, -- имя RU
+               ОтчествоРус AS MiddleNameRus, -- отчество RU
+               ФамилияЛат AS LastNameLat, -- фамилия Lat
+               ИмяЛат AS FirstNameLat, -- имя Lat
+               ОтчествоЛат AS MiddleNameLat, -- отчество Lat
+               Пол AS Sex, -- пол одним символом
+               ОКОНХ AS Okonh, -- ОКОНХ
+               ОКВЭД AS Okved, -- ОКВЭД
+               КПП AS Kpp, -- КПП
+               КодЖД AS RwId, -- код железной дороги
+               АдресЮридический AS AddressLegal, -- адрес RU
+               АдресЮридическийЛат AS AddressLegalLat -- адрес Lat
+        FROM dbo.vwКарточкиФизЛиц
+        WHERE КодКарточкиФизЛица=@CardId AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+        """;
+
+    /// <summary>Текущая ОПФ лица для Natural по personID.</summary>
+    internal const string SELECT_NaturalCurrentForm = """
+        SELECT TOP (1) КодОргПравФормы AS Value -- ОПФ текущей версии
+        FROM dbo.vwКарточкиФизЛиц WHERE КодЛица=@PersonId
+        ORDER BY От DESC,КодКарточкиФизЛица DESC
+        """;
+
+    /// <summary>Исходные ответственные Natural; имена читаются отдельно через DS_user.</summary>
+    internal const string SELECT_NaturalResponsibleIds = """
+        SELECT КодСотрудника AS Id -- идентификатор ответственного
+        FROM dbo.vwЛица_Сотрудники WHERE КодЛица=@PersonId ORDER BY КодСотрудника
+        """;
+
+    /// <summary>Исходные обычные назначения типов Natural без служебных строк.</summary>
+    internal const string SELECT_NaturalTypeIds = """
+        SELECT КодТипаЛица AS Id -- назначенный тип лица
+        FROM dbo.Лица_ТипыЛиц WHERE КодЛица=@PersonId AND Сотрудник=0 ORDER BY КодТипаЛица
+        """;
+
+    /// <summary>Проверка уникальности псевдонима Natural. Параметры: Nickname, PersonId.</summary>
+    internal const string EXISTS_NaturalNickname = """
+        SELECT TOP (1) 1 AS Value -- признак другого лица с тем же псевдонимом
+        FROM dbo.vwЛица WHERE Кличка=@Nickname AND КодЛица<>@PersonId
+        """;
+
     /// <summary>InsUpd физлица; NewID читается из RETURN, SaveIssue — из результата.</summary>
     internal const string SP_PersonIndividualCardSave = "dbo.sp_Лица_InsUpd_КарточкиФизЛиц";
 
