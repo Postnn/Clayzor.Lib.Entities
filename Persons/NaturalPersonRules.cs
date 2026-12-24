@@ -3,12 +3,15 @@ namespace Clayzor.Lib.Entities.Persons;
 /// <summary>Групповая валидаторская логика и варианты псевдонима физлица.</summary>
 public static class NaturalPersonRules
 {
+    private static readonly DateTime MinDate = new(1980, 1, 1);
+    private static readonly DateTime MaxDate = new(2050, 1, 1);
+
     /// <summary>Проверяет группу имени/фамилии, пол, перевод при работодателе и обязательные назначения.</summary>
     public static IReadOnlyList<string> Validate(IndividualCardForSave card, bool creating, int? employerId,
         int typeCount, int responsibleCount)
     {
         var errors = new List<string>();
-        if (!PersonCardSaveData.Valid(card)) errors.Add("Проверьте коды, псевдоним и период карточки.");
+        if (!ValidEditor(card)) errors.Add("Проверьте коды, псевдоним и период карточки.");
         var checkNames = creating || card.WhatDo != SaveAction.РедактироватьЛицо;
         if (checkNames && string.IsNullOrWhiteSpace(card.ФамилияРус) && string.IsNullOrWhiteSpace(card.ИмяРус) &&
             string.IsNullOrWhiteSpace(card.ФамилияЛат) && string.IsNullOrWhiteSpace(card.ИмяЛат))
@@ -99,6 +102,16 @@ public static class NaturalPersonRules
             ? to.Date.AddDays(1)
             : new DateTime(2050, 1, 1);
         return copy;
+    }
+
+    private static bool ValidEditor(IndividualCardForSave card)
+    {
+        if (card.WhatDo == SaveAction.РедактироватьЛицо) return PersonCardSaveData.Valid(card);
+        if (card.От is { } from && (from.Date < MinDate || from.Date >= MaxDate) ||
+            card.До is { } to && (to.Date < MinDate || to.Date >= MaxDate)) return false;
+        var editorFrom = card.От?.Date ?? MinDate;
+        var editorTo = card.До?.Date ?? MaxDate.AddDays(-1);
+        return editorFrom <= editorTo && PersonCardSaveData.Valid(ForSave(card));
     }
 
     private static bool HasOnlyLatin(string? value) => string.IsNullOrWhiteSpace(value) || value.All(char.IsAscii);

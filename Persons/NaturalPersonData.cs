@@ -60,10 +60,7 @@ public static class NaturalPersonData
             return result with { EditCard = editCard };
         }
         if (cardId != 0 || personId.HasValue) return null;
-        return new(new IndividualCardForSave
-        {
-            WhatDo = SaveAction.СоздатьЛицо, От = MinDate, До = MaxDate
-        }, false, [], [], null, null, 0);
+        return new(new IndividualCardForSave { WhatDo = SaveAction.СоздатьЛицо }, false, [], [], null, null, 0);
     }
 
     /// <summary>Проверяет другого владельца псевдонима без исключения пустого значения в запрос.</summary>

@@ -73,12 +73,23 @@ public static class PersonCompositeSaveData
                         if (result.Status is not (PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges))
                             return Rollback(transaction, Failure(result.Status == PersonLinkWriteStatus.Conflict, "EmployerLink"));
                     }
-                    transaction.Commit();
+                    try { transaction.Commit(); }
+                    catch (Exception commitError)
+                    {
+                        Exception? rollbackError = null;
+                        try { transaction.Rollback(); }
+                        catch (Exception error) { rollbackError = error; }
+                        throw new PersonSaveUnknownOutcomeException("Commit", commitError, rollbackError);
+                    }
                     return new(PersonSaveStatus.Saved, personId, [], "Complete");
                 }
-                catch
+                catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
                 {
-                    transaction.Rollback();
+                    try { transaction.Rollback(); }
+                    catch (Exception rollbackError)
+                    {
+                        throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                    }
                     throw;
                 }
             });
