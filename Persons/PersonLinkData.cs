@@ -103,16 +103,20 @@ public static class PersonLinkData
         return await persons.RunDbAsync<PersonLinkWriteResult>(SQLQueries.BATCH_PersonLinkWrite, request, async connection =>
         {
             using var transaction = connection.BeginTransaction();
+            var rollbackAttempted = false;
             try
             {
                 var result = await SaveInTransactionAsync(connection, transaction, request, cancellationToken);
-                if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges) transaction.Commit();
-                else transaction.Rollback();
+                if (result.Status is PersonLinkWriteStatus.Saved or PersonLinkWriteStatus.NoChanges)
+                    Commit(transaction, ref rollbackAttempted);
+                else
+                    Rollback(transaction, result.Status.ToString(),
+                        new InvalidOperationException($"Операция отклонена: {result.Status}."), ref rollbackAttempted);
                 return result;
             }
-            catch
+            catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
             {
-                transaction.Rollback();
+                Rollback(transaction, "Rollback", operationError, ref rollbackAttempted);
                 throw;
             }
         });
@@ -161,12 +165,13 @@ public static class PersonLinkData
         return await persons.RunDbAsync<PersonLinkWriteResult>(SQLQueries.BATCH_PersonLinkWrite, request, async connection =>
         {
             using var transaction = connection.BeginTransaction();
+            var rollbackAttempted = false;
             try
             {
                 var current = await ReadCurrentAsync(connection, transaction, request.Id, cancellationToken);
                 if (current is null || !MatchesOriginal(current, request.Original, request.FixedPersonId, request.FixedParent))
                 {
-                    transaction.Rollback();
+                    Rollback(transaction, "Conflict", new InvalidOperationException("Связь изменилась после открытия."), ref rollbackAttempted);
                     return new(PersonLinkWriteStatus.Conflict, request.Id);
                 }
                 var contacts = await connection.QuerySingleAsync<int>(new CommandDefinition(
@@ -174,20 +179,48 @@ public static class PersonLinkData
                     cancellationToken: cancellationToken));
                 if (contacts != 0)
                 {
-                    transaction.Rollback();
+                    Rollback(transaction, "HasContacts", new InvalidOperationException("Удаление запрещено из-за контактов."), ref rollbackAttempted);
                     return new(PersonLinkWriteStatus.HasContacts, request.Id);
                 }
                 await ExecuteAsync(connection, transaction, 2, request.Id,
                     StorageValues(current), cancellationToken);
-                transaction.Commit();
+                Commit(transaction, ref rollbackAttempted);
                 return new(PersonLinkWriteStatus.Deleted, request.Id);
             }
-            catch
+            catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
             {
-                transaction.Rollback();
+                Rollback(transaction, "Rollback", operationError, ref rollbackAttempted);
                 throw;
             }
         });
+    }
+
+    private static void Commit(System.Data.Common.DbTransaction transaction, ref bool rollbackAttempted)
+    {
+        try { transaction.Commit(); }
+        catch (Exception commitError)
+        {
+            Exception? rollbackError = null;
+            if (!rollbackAttempted)
+            {
+                rollbackAttempted = true;
+                try { transaction.Rollback(); }
+                catch (Exception error) { rollbackError = error; }
+            }
+            throw new PersonSaveUnknownOutcomeException("Commit", commitError, rollbackError);
+        }
+    }
+
+    private static void Rollback(System.Data.Common.DbTransaction transaction, string stage,
+        Exception operationError, ref bool rollbackAttempted)
+    {
+        if (rollbackAttempted) return;
+        rollbackAttempted = true;
+        try { transaction.Rollback(); }
+        catch (Exception rollbackError)
+        {
+            throw new PersonSaveUnknownOutcomeException(stage, operationError, rollbackError);
+        }
     }
 
     private static bool ValidInput(PersonLinkWriteRequest request)
