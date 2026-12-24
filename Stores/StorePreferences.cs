@@ -64,7 +64,9 @@ public sealed class StorePreferences(DbManager users, Employee actor, Func<Task<
         await users.RunDbAsync(SQLQueries.INSERT_PersonPreference, args, async connection =>
         {
             var current = await Employee.GetCurrentAsync(connection,null,login,token);
-            if (current?.Id != owner.Employee)
+            // За время SELECT серверная идентичность могла измениться независимо от SQL-ответа.
+            if (current?.Id != owner.Employee ||
+                !string.Equals(login,await principal(),StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Сотрудник изменился. Настройки не сохранены.");
             return await connection.ExecuteAsync(new CommandDefinition(SQLQueries.INSERT_PersonPreference, args, cancellationToken: token));
         });
