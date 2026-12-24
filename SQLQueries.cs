@@ -1455,6 +1455,19 @@ public static class SQLQueries
            OR (@Id>0 AND r.КодЗамещенияСотрудников=@Id AND (@EmployeeId IS NULL OR @EmployeeId=s.КодСотрудника))
         """;
 
+    /// <summary>Оба направления замещений сотрудника без изменения исторических строк.</summary>
+    internal const string SELECT_EmployeeReplacementHistory = """
+        SELECT r.КодЗамещенияСотрудников AS Id, r.КодСотрудникаЗамещаемого AS EmployeeId,
+               replaced.Сотрудник AS EmployeeName, r.КодСотрудникаЗамещающего AS DeputyId,
+               deputy.Сотрудник AS DeputyName, r.От AS StartDate, r.До AS ReturnDate,
+               r.Примечания AS Notes, r.Изменено AS ChangedAt
+        FROM dbo.ЗамещенияСотрудников r
+        INNER JOIN dbo.Сотрудники replaced ON replaced.КодСотрудника=r.КодСотрудникаЗамещаемого
+        INNER JOIN dbo.Сотрудники deputy ON deputy.КодСотрудника=r.КодСотрудникаЗамещающего
+        WHERE r.КодСотрудникаЗамещаемого=@EmployeeId OR r.КодСотрудникаЗамещающего=@EmployeeId
+        ORDER BY r.От,r.КодЗамещенияСотрудников
+        """;
+
     /// <summary>Работающие сотрудники для выбора исполняющего обязанности.</summary>
     public const string SELECT_ActiveDeputies = """
         SELECT TOP (@LimitPlusOne) КодСотрудника, Сотрудник, Employee, Состояние
@@ -2305,6 +2318,8 @@ SELECT S.КодСотрудника,  -- идентификатор сотруд
        S.Сотрудник,      -- отображаемое имя
        S.Employee,       -- имя на английском языке
        S.Состояние,      -- статус сотрудника
+       S.КодЛица,        -- связанное физическое лицо
+       S.КодОбщегоСотрудника, -- общий сотрудник группы
        S.КодЛицаЗаказчика, -- организация сотрудника
        ISNULL(O.Кличка, '') AS Организация -- название организации сотрудника
 FROM Сотрудники S
@@ -2709,7 +2724,9 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                КПП AS Kpp, -- КПП
                КодЖД AS RwId, -- код железной дороги
                АдресЮридический AS AddressLegal, -- адрес RU
-               АдресЮридическийЛат AS AddressLegalLat -- адрес Lat
+               АдресЮридическийЛат AS AddressLegalLat, -- адрес Lat
+               (SELECT COUNT(*) FROM dbo.vwКарточкиФизЛиц versions
+                WHERE versions.КодЛица=vwКарточкиФизЛиц.КодЛица) AS CardCount -- число версий владельца
         FROM dbo.vwКарточкиФизЛиц
         WHERE КодКарточкиФизЛица=@CardId AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
         """;
@@ -2740,6 +2757,56 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         FROM dbo.vwЛица WHERE Кличка=@Nickname AND КодЛица<>@PersonId
         """;
 
+    /// <summary>Атомарно удаляет собственную версию только при наличии другой версии и доступа на запись.</summary>
+    internal const string DELETE_NaturalCard = """
+        DELETE FROM dbo.vwКарточкиФизЛиц
+        WHERE КодКарточкиФизЛица=@CardId AND КодЛица=@PersonId
+          AND dbo.fn_Лица_УровеньДоступа(КодЛица)>=2
+          AND (SELECT COUNT(*) FROM dbo.vwКарточкиФизЛиц WITH (UPDLOCK,HOLDLOCK)
+               WHERE КодЛица=@PersonId)>1
+        """;
+
+    /// <summary>Контекст SQL-ошибки удаления версии физлица.</summary>
+    internal const string BATCH_NaturalCardDelete = "Атомарное удаление версии физлица";
+
+    /// <summary>Доступное юрлицо вместе с полями лица, не подменяя поля выбранной версии.</summary>
+    internal const string SELECT_JuridicalPerson = """
+        SELECT КодЛица AS PersonId, Кличка AS Nickname, КодБизнесПроекта AS BusinessProjectId,
+               КодТерритории AS TerritoryId, ГосОрганизация AS IsStateOrganization,
+               БИК AS Bik, ИНН AS Inn, ОГРН AS Ogrn, ОКПО AS Okpo,
+               КорСчет AS CorrespondentAccount, БИКРКЦ AS RkcBik, SWIFT AS Swift,
+               Примечание AS Comment, Проверено AS Verified,
+               dbo.fn_Лица_УровеньДоступа(КодЛица) AS AccessLevel,
+               Изменил AS ChangedBy, Изменено AS ChangedAt
+        FROM dbo.vwЛица
+        WHERE КодЛица=@PersonId AND ТипЛица=1 AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+        """;
+
+    /// <summary>Выбранная версия ЮЛ и число версий её фактического владельца.</summary>
+    internal const string SELECT_JuridicalCard = """
+        SELECT КодКарточкиЮрЛица AS CardId, КодЛица AS PersonId, От AS StorageFrom, До AS StorageTo,
+               КодОргПравФормы AS IncorporationFormId, КраткоеНазваниеРус AS ShortNameRus,
+               КраткоеНазваниеРусРП AS ShortNameRusGenitive, КраткоеНазваниеЛат AS ShortNameLat,
+               ПолноеНазвание AS FullName, ОКОНХ AS Okonh, ОКВЭД AS Okved, КПП AS Kpp,
+               КодЖД AS RwId, АдресЮридический AS AddressLegal, АдресЮридическийЛат AS AddressLegalLat,
+               (SELECT COUNT(*) FROM dbo.vwКарточкиЮрЛиц versions
+                WHERE versions.КодЛица=vwКарточкиЮрЛиц.КодЛица) AS CardCount
+        FROM dbo.vwКарточкиЮрЛиц
+        WHERE КодКарточкиЮрЛица=@CardId AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+        """;
+
+    /// <summary>Атомарно удаляет собственную версию ЮЛ при доступе на запись и наличии другой версии.</summary>
+    internal const string DELETE_JuridicalCard = """
+        DELETE FROM dbo.vwКарточкиЮрЛиц
+        WHERE КодКарточкиЮрЛица=@CardId AND КодЛица=@PersonId
+          AND dbo.fn_Лица_УровеньДоступа(КодЛица)>=2
+          AND (SELECT COUNT(*) FROM dbo.vwКарточкиЮрЛиц WITH (UPDLOCK,HOLDLOCK)
+               WHERE КодЛица=@PersonId)>1
+        """;
+
+    /// <summary>Контекст SQL-ошибки удаления версии ЮЛ.</summary>
+    internal const string BATCH_JuridicalCardDelete = "Атомарное удаление версии юрлица";
+
     /// <summary>InsUpd физлица; NewID читается из RETURN, SaveIssue — из результата.</summary>
     internal const string SP_PersonIndividualCardSave = "dbo.sp_Лица_InsUpd_КарточкиФизЛиц";
 
@@ -2759,6 +2826,141 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         FROM dbo.ТипыСвязейЛиц
         ORDER BY КодТипаСвязиЛиц
         """;
+
+    /// <summary>Поиск связей для DBSelect с направлением, типами, IDs, StartFrom и Limit+1.</summary>
+    internal const string SELECT_PersonLinkLookup = """
+        WITH ranked AS (
+            SELECT l.КодСвязиЛиц AS Id, l.КодТипаСвязиЛиц AS TypeId,
+                   l.КодЛицаРодителя AS ParentId, l.КодЛицаПотомка AS ChildId,
+                   p.Кличка AS ParentName, c.Кличка AS ChildName,
+                   ROW_NUMBER() OVER (ORDER BY l.КодСвязиЛиц) AS RowNumber
+            FROM dbo.vwСвязиЛиц l
+            JOIN dbo.vwЛица p ON p.КодЛица=l.КодЛицаРодителя
+            JOIN dbo.vwЛица c ON c.КодЛица=l.КодЛицаПотомка
+            WHERE (@Id=0 OR l.КодСвязиЛиц=@Id)
+              AND (@ParentId=0 OR l.КодЛицаРодителя=@ParentId)
+              AND (@ChildId=0 OR l.КодЛицаПотомка=@ChildId)
+              AND (NOT EXISTS (SELECT 1 FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x))
+                   OR l.КодТипаСвязиЛиц IN (SELECT x.value('@id','int') FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x)))
+              AND (@Search='' OR p.Кличка LIKE @Pattern OR c.Кличка LIKE @Pattern)
+        )
+        SELECT TOP (@LimitPlusOne) Id,TypeId,ParentId,ChildId,ParentName,ChildName
+        FROM ranked WHERE RowNumber>=@StartFrom ORDER BY RowNumber
+        """;
+
+    /// <summary>Контакт по ID с повторной проверкой владельца, типов и доступа.</summary>
+    internal const string SELECT_PersonContactLookupById = """
+        SELECT TOP (1) КодКонтакта AS Id, КодЛица AS PersonId, КодТипаКонтакта AS TypeId,
+               КодСвязиЛиц AS LinkId, Контакт AS Name
+        FROM dbo.vwКонтакты
+        WHERE КодКонтакта=@Id AND КодЛица=@PersonId
+          AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+          AND (NOT EXISTS (SELECT 1 FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x))
+               OR КодТипаКонтакта IN (SELECT x.value('@id','int') FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x)))
+        """;
+
+    /// <summary>Поиск контактов владельца через legacy-процедуру.</summary>
+    internal const string SP_PersonContactLookup = "dbo.sp_КонтактыЛица_Поиск";
+
+    /// <summary>Самый длинный телефонный код и направление для нормализации номера.</summary>
+    internal const string SELECT_PersonPhoneArea = """
+        SELECT TOP (1) Направление AS Direction, ТелКодСтраны AS CountryCode,
+               SUBSTRING(ТелефонныйКод,ISNULL(LEN(ТелКодСтраны),0)+1,LEN(ТелефонныйКод)) AS CityCode,
+               ТелефонныеКоды.ДлинаКодаОбласти AS CityCodeLength, Территория AS TerritoryName
+        FROM dbo.ТелефонныеКоды
+        INNER JOIN dbo.Территории ON ТелефонныеКоды.КодТерритории=Территории.КодТерритории
+        WHERE @Phone LIKE ТелефонныйКод+'%'
+        ORDER BY LEN(ТелефонныйКод) DESC
+        """;
+
+    /// <summary>Код страны либо города для явно выбранной территории.</summary>
+    internal const string SELECT_PersonPhoneCode = """
+        SELECT TOP (1) CASE Территории.КодТТерритории WHEN 2 THEN ТелКодСтраны WHEN 5 THEN ТелКодСтраны
+               ELSE CASE WHEN @Full=1 THEN ТелКодСтраны ELSE '' END +
+                    SUBSTRING(ТелефонныйКод,ISNULL(LEN(ТелКодСтраны),0)+1,LEN(ТелефонныйКод)) END AS Value
+        FROM dbo.Территории
+        INNER JOIN dbo.ТелефонныеКоды ON ТелефонныеКоды.КодТерритории=Территории.КодТерритории
+        WHERE Территории.КодТерритории=@AreaId
+        """;
+
+    /// <summary>Типы контактов из пересечения ID и категорий.</summary>
+    internal const string SELECT_PersonContactTypes = """
+        SELECT КодТипаКонтакта AS Id, ТипКонтакта AS Name, Категория AS Category
+        FROM dbo.ТипыКонтактов
+        WHERE (NOT EXISTS (SELECT 1 FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x))
+               OR КодТипаКонтакта IN (SELECT x.value('@id','int') FROM CAST(@TypeIdsXml AS xml).nodes('/r/p') AS ids(x)))
+          AND (NOT EXISTS (SELECT 1 FROM CAST(@CategoryIdsXml AS xml).nodes('/r/p') AS ids(x))
+               OR Категория IN (SELECT x.value('@id','int') FROM CAST(@CategoryIdsXml AS xml).nodes('/r/p') AS ids(x)))
+        ORDER BY КодТипаКонтакта
+        """;
+
+    /// <summary>Контакт с фактическим владельцем и доступом к нему.</summary>
+    internal const string SELECT_PersonContact = """
+        SELECT c.КодКонтакта AS Id, c.КодЛица AS PersonId, c.КодСвязиЛиц AS PersonLinkId,
+               c.КодТипаКонтакта AS ContactTypeId, c.Контакт AS ContactText, c.КонтактRL AS ContactTextRL,
+               c.КодСтраны AS CountryId, c.АдресИндекс AS Zip, c.АдресОбласть AS Region,
+               c.АдресГород AS CityName, c.АдресГородRus AS CityNameRus, c.Адрес AS Address,
+               c.ТелефонСтрана AS CountryPhoneCode, c.ТелефонГород AS CityPhoneCode,
+               c.ТелефонНомер AS PhoneNumber, c.ТелефонДоп AS PhoneNumberAdd,
+               c.ТелефонКорпНомер AS PhoneNumberCorporative, c.ДругойКонтакт AS OtherContact,
+               c.Примечание AS Comment, c.Изменил AS ChangedBy, c.Изменено AS ChangedAt,
+               COALESCE(c.КодЛица,l.КодЛицаРодителя) AS OwnerPersonId,
+               dbo.fn_Лица_УровеньДоступа(COALESCE(c.КодЛица,l.КодЛицаРодителя)) AS AccessLevel
+        FROM dbo.vwКонтакты c
+        LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц
+        WHERE c.КодКонтакта=@Id
+          AND (@ContextPersonId=0 OR COALESCE(c.КодЛица,l.КодЛицаРодителя)=@ContextPersonId)
+          AND dbo.fn_Лица_УровеньДоступа(COALESCE(c.КодЛица,l.КодЛицаРодителя))>0
+        """;
+
+    /// <summary>Вычисление отображаемого текста контакта без изменения редактируемой модели.</summary>
+    internal const string SELECT_PersonContactText = """
+        SELECT dbo.fn_Лица_ФормированиеКонтакта(@ContactTypeId,@Zip,@Region,@CityName,@CityNameRus,
+            @Address,@CountryId,@CountryPhoneCode,@CityPhoneCode,@PhoneNumber,@PhoneNumberAdd,@OtherContact,@ViewKind) AS Value
+        """;
+
+    /// <summary>Создание прямого контакта или контакта связи с серверной проверкой владельца.</summary>
+    internal const string INSERT_PersonContact = """
+        INSERT dbo.vwКонтакты (КодЛица,КодСвязиЛиц,КодТипаКонтакта,КодСтраны,
+            АдресИндекс,АдресОбласть,АдресГород,АдресГородRus,Адрес,
+            ТелефонСтрана,ТелефонГород,ТелефонНомер,ТелефонДоп,ДругойКонтакт,Примечание)
+        SELECT @PersonId,@PersonLinkId,@ContactTypeId,@CountryId,@Zip,@Region,@CityName,@CityNameRus,@Address,
+            @CountryPhoneCode,@CityPhoneCode,@PhoneNumber,@PhoneNumberAdd,@OtherContact,@Comment
+        WHERE (@PersonLinkId IS NULL AND dbo.fn_Лица_УровеньДоступа(@PersonId)>=2 AND @PersonId=@ContextPersonId)
+           OR (@PersonId IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
+               WHERE КодСвязиЛиц=@PersonLinkId AND КодЛицаРодителя=@ContextPersonId
+                 AND dbo.fn_Лица_УровеньДоступа(КодЛицаРодителя)>=2));
+        SELECT CONVERT(int,SCOPE_IDENTITY()) AS Value;
+        """;
+
+    /// <summary>Изменение конкретной строки с проверкой владельца, исходной даты и актуального доступа.</summary>
+    internal const string UPDATE_PersonContact = """
+        UPDATE c SET КодТипаКонтакта=@ContactTypeId,КодСтраны=@CountryId,
+            АдресИндекс=@Zip,АдресОбласть=@Region,АдресГород=@CityName,АдресГородRus=@CityNameRus,Адрес=@Address,
+            ТелефонСтрана=@CountryPhoneCode,ТелефонГород=@CityPhoneCode,
+            ТелефонНомер=@PhoneNumber,ТелефонДоп=@PhoneNumberAdd,
+            ДругойКонтакт=@OtherContact,Примечание=@Comment,Изменил=@CurrentEmployeeId,Изменено=GETUTCDATE()
+        FROM dbo.vwКонтакты c
+        WHERE c.КодКонтакта=@Id
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId AND dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2)
+            OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
+                WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодЛицаРодителя=@ContextPersonId
+                  AND dbo.fn_Лица_УровеньДоступа(КодЛицаРодителя)>=2)))
+          AND ((@OriginalChangedAt IS NULL AND c.Изменено IS NULL) OR c.Изменено=@OriginalChangedAt)
+        """;
+
+    /// <summary>Удаление конкретной строки контакта с повторной проверкой владельца.</summary>
+    internal const string DELETE_PersonContact = """
+        DELETE c FROM dbo.vwКонтакты c
+        WHERE c.КодКонтакта=@Id
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId AND dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2)
+            OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
+                WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодЛицаРодителя=@ContextPersonId
+                  AND dbo.fn_Лица_УровеньДоступа(КодЛицаРодителя)>=2)))
+        """;
+
+    /// <summary>Контекст SQL-ошибки записи контакта.</summary>
+    internal const string BATCH_PersonContactWrite = "Запись контакта лица";
 
     private const string PersonLinkSelect = """
         SELECT l.КодСвязиЛиц AS Id, -- код связи

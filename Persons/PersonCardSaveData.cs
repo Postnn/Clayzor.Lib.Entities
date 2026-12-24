@@ -29,9 +29,10 @@ public static class PersonCardSaveData
         bool requisitesOperation = false, CancellationToken cancellationToken = default) =>
         RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken);
 
-    private static async Task<PersonSaveOperationResult> RunAsync(DbManager persons, DbManager users,
+    internal static async Task<PersonSaveOperationResult> RunAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, PersonCardForSave request, PersonSaveConfirmation? confirmation,
-        bool requisitesOperation, CancellationToken cancellationToken)
+        bool requisitesOperation, CancellationToken cancellationToken, int minimumAccessLevel = 2,
+        bool? expectedVerified = null)
     {
         if (!Valid(request)) return Denied();
         var employee = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
@@ -44,7 +45,7 @@ public static class PersonCardSaveData
                 try
                 {
                     var result = await SaveInTransactionAsync(connection, transaction, request, employee,
-                        confirmation, requisitesOperation, cancellationToken);
+                        confirmation, requisitesOperation, cancellationToken, minimumAccessLevel, expectedVerified);
                     if (result.Status == PersonSaveStatus.Saved)
                     {
                         try { transaction.Commit(); }
@@ -97,12 +98,13 @@ public static class PersonCardSaveData
     internal static async Task<PersonSaveOperationResult> SaveInTransactionAsync(
         System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
         PersonCardForSave request, Employee currentUser, PersonSaveConfirmation? confirmation,
-        bool requisitesOperation, CancellationToken cancellationToken)
+        bool requisitesOperation, CancellationToken cancellationToken, int minimumAccessLevel = 2,
+        bool? expectedVerified = null)
     {
         if (!Valid(request)) return Denied();
         var writeGranted = request.WhatDo == SaveAction.СоздатьЛицо
             ? CanCreate(request, currentUser)
-            : await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken);
+            : await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken, minimumAccessLevel, expectedVerified);
         if (!writeGranted || confirmation is not null && !ValidConfirmation(confirmation, request, currentUser, writeGranted))
             return Denied();
         var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
@@ -146,13 +148,14 @@ public static class PersonCardSaveData
 
     private static async Task<bool> HasWriteAccessAsync(System.Data.Common.DbConnection connection,
         System.Data.Common.DbTransaction transaction, PersonCardForSave request, Employee currentUser,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int minimumAccessLevel, bool? expectedVerified)
     {
         var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonAccessSnapshot,
             new { PersonId = request.КодЛица }, transaction, cancellationToken: cancellationToken))).SingleOrDefault();
-        if (access is null || access.AccessLevel < (int)PersonAccessLevel.ResponsibleForPerson) return false;
+        if (access is null || access.AccessLevel < minimumAccessLevel) return false;
+        if (expectedVerified.HasValue && access.Verified != expectedVerified.Value) return false;
         if (request is not IndividualCardForSave) return true;
-        if (access.PersonType != 2 || request.Проверено != access.Verified) return false;
+        if (access.PersonType != 2 || !expectedVerified.HasValue && request.Проверено != access.Verified) return false;
         return request.КодБизнесПроекта == access.BusinessProjectId || PersonAccessPolicy.CanSelectBusinessProject(currentUser);
     }
 

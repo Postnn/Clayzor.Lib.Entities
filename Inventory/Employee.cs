@@ -58,6 +58,14 @@ public sealed class Employee : ILookupEntity
     public bool PrefersRussian => string.IsNullOrWhiteSpace(Language) ||
         string.Equals(Language.Trim(), "ru", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Связанное физическое лицо, если оно подтверждено справочником.</summary>
+    [Column(EmployeeColumns.КодЛица)]
+    public int? PersonId { get; set; }
+
+    /// <summary>Общий сотрудник, в группу которого входит запись.</summary>
+    [Column(EmployeeColumns.КодОбщегоСотрудника)]
+    public int? CommonEmployeeId { get; set; }
+
     /// <summary>Организация сотрудника.</summary>
     [Column(EmployeeColumns.КодЛицаЗаказчика)]
     public int? OrganizationId { get; set; }

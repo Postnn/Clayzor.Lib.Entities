@@ -42,6 +42,38 @@ public static class NaturalPersonRules
         return nickname;
     }
 
+    /// <summary>Применяет явную смену ОПФ и очищает только несовместимые с новой формой коды.</summary>
+    public static void ChangeIncorporationForm(IndividualCardForSave card, int? newForm)
+    {
+        var oldForm = card.КодОргПравФормы;
+        if (oldForm == newForm) return;
+        card.Кличка = ChangeIncorporationForm(card.Кличка, oldForm, newForm);
+        card.КодОргПравФормы = newForm;
+        if (newForm is null)
+        {
+            card.ОКОНХ = "";
+            card.ОКВЭД = "";
+            card.КПП = "";
+            card.КодЖД = "";
+            return;
+        }
+        if (newForm == (int)ОргПравФормы.Глава_крестьянского_фермерского_хозяйства)
+        {
+            card.ОКОНХ = "";
+            card.КодЖД = "";
+        }
+        if (newForm is (int)ОргПравФормы.Адвокат_учредивший_адвокатский_кабинет
+            or (int)ОргПравФормы.Нотариус_занимающийся_частной_практикой)
+        {
+            card.ОКОНХ = "";
+            card.ОГРН = "";
+            card.ОКПО = "";
+            card.ОКВЭД = "";
+            card.КПП = "";
+            card.КодЖД = "";
+        }
+    }
+
     /// <summary>Разбирает text на фамилию, имя и отчество; лишние части остаются в отчестве для уточнения.</summary>
     public static (string Last, string First, string Middle) ParseNameText(string? text)
     {
