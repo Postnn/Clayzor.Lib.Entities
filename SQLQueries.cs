@@ -88,11 +88,28 @@ public static class SQLQueries
         ["ПодразделениеРаспорядителя"]="ISNULL(CONVERT(nvarchar(max),(SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=s.КодПодразделенияРаспорядителя)),CASE WHEN s.КодПодразделенияРаспорядителя IS NOT NULL THEN N'#'+CONVERT(nvarchar(11),s.КодПодразделенияРаспорядителя) END)"
     };
 
+    /// <summary>DS_user. Только подписи утверждённых условий, без чтения текста запроса.</summary>
+    internal const string SELECT_StoreQueryChoices = """
+        SELECT КодУсловия AS Id, ТипУсловия AS Kind,
+               CASE WHEN @Russian=1 THEN Условие ELSE УсловиеЛат END AS Caption
+        FROM dbo.НастройкиУсловия
+        WHERE ТипУсловия=@Kind AND КодУсловия IN @Ids
+        ORDER BY Caption, КодУсловия
+        """;
+
     /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>
-    internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy)
+    internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy,
+        Stores.StoreQueryPredicate[] additional)
     {
-        if (f.Query != null) throw new FormatException("Дополнительные условия пока недоступны.");
+        if (f.Query != null && additional.Length==0) throw Stores.StoreQueryCatalog.Unavailable();
         var clauses = new List<string>();
+        foreach (var predicate in additional)
+            clauses.Add(predicate switch
+            {
+                Stores.StoreQueryPredicate.HasIban => "s.IBAN IS NOT NULL AND s.IBAN<>''",
+                Stores.StoreQueryPredicate.HasStorage => "s.КодМестаХранения IS NOT NULL",
+                _ => throw Stores.StoreQueryCatalog.Unavailable()
+            });
         var count = 0;
         string Parameter(object value, string? name = null)
         {

@@ -9,7 +9,7 @@ public sealed record StoreList(int Mode, int[] Ids);
 /// <summary>Календарный день и режим срока действия.</summary>
 public sealed record StoreValidity(int Mode, DateOnly? Day);
 
-/// <summary>Пятнадцать независимых условий. Query до S07 запрещён.</summary>
+/// <summary>Пятнадцать независимых условий. Query содержит только идентификаторы условий.</summary>
 public sealed record StoreFilter(StoreText? Text = null, StoreList? Store = null, StoreValidity? Valid = null,
     StoreList? Type = null, StoreList? Storage = null, StoreText? Name = null, StoreText? Iban = null,
     StoreList? Keeper = null, StoreList? Manager = null, StoreList? ManagerDepartment = null,

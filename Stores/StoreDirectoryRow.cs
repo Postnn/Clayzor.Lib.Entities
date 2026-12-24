@@ -29,8 +29,14 @@ public sealed class StoreDirectoryRow
         ReadAsync(persons,actor,text,page,size,excluded,kind,types,token,null);
 
     /// <summary>Читает страницу с независимыми условиями и обязательными ограничениями входа.</summary>
+    public static Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter) =>
+        ReadAsync(persons,actor,text,page,size,excluded,kind,types,token,filter,null);
+
+    /// <summary>Перед каждой страницей заново проверяет все дополнительные условия.</summary>
     public static async Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
-        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter)
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter,
+        StoreQueryCatalog? catalog)
     {
         if (actor.Id <= 0) throw new UnauthorizedAccessException("Не определён сотрудник.");
         if (page < 1 || size is < 1 or > 999) throw new ArgumentOutOfRangeException(nameof(page));
@@ -51,7 +57,13 @@ public sealed class StoreDirectoryRow
         var args = new Dapper.DynamicParameters(
             new { Excluded = excluded, Kind = kind, VirtualResource = StoreLookup.VirtualResource(kind), Types = types, FilterTypes = types.Length > 0, Code = code, Pattern = text.Length == 0 ? null : $"%{literal}%",
                 Start = (long)(page - 1) * size + 1, Finish = (long)page * size });
-        var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null);
+        StoreQueryPredicate[] predicates=[];
+        if (filter?.Query is {} selected)
+        {
+            if (catalog == null) throw StoreQueryCatalog.Unavailable();
+            predicates=await catalog.ResolveAsync(actor,selected,token);
+        }
+        var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null, predicates);
         token.ThrowIfCancellationRequested();
         return (await persons.QueryRequiredAsync<StoreDirectoryRow>(sql,args,token)).ToArray();
     }
