@@ -20,6 +20,30 @@ public sealed class StoreDirectoryRow
     public DateTime? ValidFrom { get; init; }
     /// <summary>Последний день действия включительно.</summary>
     public DateTime? ValidThrough { get; init; }
+    /// <summary>Код типа.</summary>
+    public int? TypeId { get; init; }
+    /// <summary>Тип склада.</summary>
+    public string? TypeName { get; init; }
+    /// <summary>Код места.</summary>
+    public int? StorageId { get; init; }
+    /// <summary>Место хранения.</summary>
+    public string? Storage { get; init; }
+    /// <summary>Код ресурса.</summary>
+    public int? ResourceId { get; init; }
+    /// <summary>Ресурс или валюта.</summary>
+    public string? Resource { get; init; }
+    /// <summary>Код хранителя.</summary>
+    public int? KeeperId { get; init; }
+    /// <summary>Доступная подпись хранителя.</summary>
+    public string? Keeper { get; init; }
+    /// <summary>Код распорядителя.</summary>
+    public int? ManagerId { get; init; }
+    /// <summary>Доступная подпись распорядителя.</summary>
+    public string? Manager { get; init; }
+    /// <summary>Код подразделения.</summary>
+    public int? ManagerDepartmentId { get; init; }
+    /// <summary>Подразделение распорядителя.</summary>
+    public string? ManagerDepartment { get; init; }
     /// <summary>Количество строк до разбиения на страницы.</summary>
     public int Total { get; init; }
 
@@ -34,9 +58,20 @@ public sealed class StoreDirectoryRow
         ReadAsync(persons,actor,text,page,size,excluded,kind,types,token,filter,null);
 
     /// <summary>Перед каждой страницей заново проверяет все дополнительные условия.</summary>
-    public static async Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
+    public static Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
         int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter,
-        StoreQueryCatalog? catalog)
+        StoreQueryCatalog? catalog) =>
+        ReadCoreAsync(persons,actor,text,page,size,excluded,kind,types,token,filter,catalog,false);
+
+    /// <summary>Страница формы с подписями. Отбор и нумерация те же, что у краткого каталога.</summary>
+    public static Task<StoreDirectoryRow[]> ReadSearchPageAsync(DbManager persons, Employee actor,
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter filter,
+        StoreQueryCatalog? catalog) =>
+        ReadCoreAsync(persons,actor,"",page,size,excluded,kind,types,token,filter,catalog,true);
+
+    private static async Task<StoreDirectoryRow[]> ReadCoreAsync(DbManager persons, Employee actor,string text,
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter,
+        StoreQueryCatalog? catalog,bool captions)
     {
         if (actor.Id <= 0) throw new UnauthorizedAccessException("Не определён сотрудник.");
         if (page < 1 || size is < 1 or > 999) throw new ArgumentOutOfRangeException(nameof(page));
@@ -63,7 +98,7 @@ public sealed class StoreDirectoryRow
             if (catalog == null) throw StoreQueryCatalog.Unavailable();
             predicates=await catalog.ResolveAsync(actor,selected,token);
         }
-        var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null, predicates);
+        var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null, predicates,captions);
         token.ThrowIfCancellationRequested();
         return (await persons.QueryRequiredAsync<StoreDirectoryRow>(sql,args,token)).ToArray();
     }

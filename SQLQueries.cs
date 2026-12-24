@@ -99,7 +99,7 @@ public static class SQLQueries
 
     /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>
     internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy,
-        Stores.StoreQueryPredicate[] additional)
+        Stores.StoreQueryPredicate[] additional, bool captions)
     {
         if (f.Query != null && additional.Length==0) throw Stores.StoreQueryCatalog.Unavailable();
         var clauses = new List<string>();
@@ -228,16 +228,33 @@ public static class SQLQueries
         }));
         if (sort == "") sort = "Склад";
         if (!sort.Contains("КодСклада")) sort += ", КодСклада";
-        return SELECT_StoreDirectoryPage.Replace("/*sort*/",sort).Replace("/*filters*/",
+        return SELECT_StoreDirectoryPage.Replace("/*sort*/",sort)
+            .Replace("/*references*/",captions ? StoreReferences : "")
+            .Replace("/*captions*/",captions ? StoreCaptions : "")
+            .Replace("/*filters*/",
             string.Concat(clauses.Select(x => " AND (" + x + ")")));
     }
+    private const string StoreReferences = """
+        КодТипаСклада AS TypeId, КодМестаХранения AS StorageId, КодРесурса AS ResourceId,
+        КодХранителя AS KeeperId, КодРаспорядителя AS ManagerId, КодПодразделенияРаспорядителя AS ManagerDepartmentId,
+        """;
+    private const string StoreCaptions = """
+        TypeId, StorageId, ResourceId, KeeperId, ManagerId, ManagerDepartmentId,
+        (SELECT t.ТипСклада FROM dbo.ТипыСкладов t WHERE t.КодТипаСклада=q.TypeId) AS TypeName,
+        (SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=q.StorageId) AS Storage,
+        (SELECT r.РесурсРус FROM dbo.Ресурсы r WHERE r.КодРесурса=q.ResourceId) AS Resource,
+        (SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=q.KeeperId) AS Keeper,
+        (SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=q.ManagerId) AS Manager,
+        (SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=q.ManagerDepartmentId) AS ManagerDepartment,
+        """;
+
     /// <summary>DS_person. Поиск по коду или общей строке в видимых складах с серверной пагинацией SQL Server 2008.</summary>
     internal const string SELECT_StoreDirectoryPage = """
         -- Один запрос для согласованного количества и строк страницы.
         WITH Stores AS (
             SELECT КодСклада AS Id, Склад AS Name, IBAN AS Iban, Филиал AS Branch,
                    Примечание AS Note, От AS ValidFrom, DATEADD(day,-1,До) AS ValidThrough,
-                   COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY /*sort*/) AS Position
+                   /*references*/ COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY /*sort*/) AS Position
             FROM dbo.vwСклады s
             WHERE КодСклада NOT IN @Excluded
               AND (@FilterTypes=0 OR КодТипаСклада IN @Types)
@@ -246,8 +263,8 @@ public static class SQLQueries
                    OR (@Kind NOT IN (2,-2) AND КодТипаСклада BETWEEN 1 AND 9))
               /*filters*/
         )
-        SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, Total
-        FROM Stores WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
+        SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, /*captions*/ Total
+        FROM Stores q WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
         """;
 
     /// <summary>DS_person. Все видимые каталоги темы либо все темы каталога, включая ещё не связанные.</summary>
