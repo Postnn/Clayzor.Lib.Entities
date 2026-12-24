@@ -100,6 +100,18 @@ public static class StoreLookup
                 var person = await PersonSimpleLookupData.GetByIdAsync(persons,filter,id,token);
                 return person == null ? [] : [new() { Id = person.Id, Name = person.Name }];
             }
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                // DSOPerson: 3/4 для банка, 1/0 для хранителя. Не воспроизводим реквизиты локально.
+                var bank = scope.Catalog == StoreCatalog.Bank;
+                var query = new PersonSearchQuery { Search=text, WhereSearch=bank ? 3 : 1, PersonType=bank ? 4 : 0 };
+                var excluded = selected.ToHashSet();
+                var matches = await persons.QueryRequiredStoredProcAsync<PersonLookup>(SQLQueries.SP_Лица_Поиск,
+                    query.ToParameters(limit + excluded.Count),token);
+                token.ThrowIfCancellationRequested();
+                return matches.Where(x => !excluded.Contains(x.Id)).Take(limit)
+                    .Select(x => new StoreOption { Id=x.Id, Name=x.Name }).ToArray();
+            }
             var people = await PersonSimpleLookupData.SearchAsync(persons,filter,text,false,limit,token);
             return people.Take(limit).Select(x => new StoreOption { Id=x.Id,Name=x.Name }).ToArray();
         }
