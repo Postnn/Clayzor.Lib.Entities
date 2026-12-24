@@ -28,7 +28,21 @@ public enum StoreCatalog
 /// <summary>Ids обозначает корни, компании или стороны в зависимости от справочника.</summary>
 public sealed record StoreScope(StoreCatalog Catalog, int[] Ids, int[] Selected, int? GroupId = null,
     int? Manager = null, int? Resource = null, DateTime? Day = null, int? CardType = null,
-    int[]? Types = null, int[]? Managers = null, bool AddVirtual = false, bool NoDependency = false);
+    int[]? Types = null, int[]? Managers = null, bool AddVirtual = false, bool NoDependency = false)
+{
+    /// <summary>Прежняя сигнатура для скомпилированных клиентов. Значения по умолчанию остаются у полного конструктора.</summary>
+    public StoreScope(StoreCatalog Catalog, int[] Ids, int[] Selected, int? GroupId,
+        int? Manager, int? Resource, DateTime? Day, int? CardType)
+        : this(Catalog, Ids, Selected, GroupId, Manager, Resource, Day, CardType, null, null, false, false) { }
+
+    /// <summary>Деконструкция исходных восьми свойств без изменения ограничений объекта.</summary>
+    public void Deconstruct(out StoreCatalog Catalog, out int[] Ids, out int[] Selected, out int? GroupId,
+        out int? Manager, out int? Resource, out DateTime? Day, out int? CardType)
+    {
+        (Catalog, Ids, Selected, GroupId, Manager, Resource, Day, CardType) =
+            (this.Catalog, this.Ids, this.Selected, this.GroupId, this.Manager, this.Resource, this.Day, this.CardType);
+    }
+}
 
 /// <summary>Строка справочника.</summary>
 public sealed record StoreOption

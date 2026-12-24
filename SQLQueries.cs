@@ -81,11 +81,11 @@ public static class SQLQueries
         ["Склад"]="Склад", ["IBAN"]="IBAN", ["КодСклада"]="КодСклада", ["Филиал"]="Филиал",
         ["Примечание"]="Примечание", ["От"]="От", ["По"]="До",
         ["ТипыСкладов.ТипСклада"]="(SELECT t.ТипСклада FROM dbo.ТипыСкладов t WHERE t.КодТипаСклада=s.КодТипаСклада)",
-        ["МестоХранения"]="(SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=s.КодМестаХранения)",
+        ["МестоХранения"]="ISNULL(CONVERT(nvarchar(max),(SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=s.КодМестаХранения)),CASE WHEN s.КодМестаХранения IS NOT NULL THEN N'#'+CONVERT(nvarchar(11),s.КодМестаХранения) END)",
         ["Ресурсы.РесурсРус"]="(SELECT r.РесурсРус FROM dbo.Ресурсы r WHERE r.КодРесурса=s.КодРесурса)",
-        ["Хранитель"]="(SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=s.КодХранителя)",
-        ["Распорядитель"]="(SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=s.КодРаспорядителя)",
-        ["ПодразделениеРаспорядителя"]="(SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=s.КодПодразделенияРаспорядителя)"
+        ["Хранитель"]="ISNULL(CONVERT(nvarchar(max),(SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=s.КодХранителя)),CASE WHEN s.КодХранителя IS NOT NULL THEN N'#'+CONVERT(nvarchar(11),s.КодХранителя) END)",
+        ["Распорядитель"]="ISNULL(CONVERT(nvarchar(max),(SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=s.КодРаспорядителя)),CASE WHEN s.КодРаспорядителя IS NOT NULL THEN N'#'+CONVERT(nvarchar(11),s.КодРаспорядителя) END)",
+        ["ПодразделениеРаспорядителя"]="ISNULL(CONVERT(nvarchar(max),(SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=s.КодПодразделенияРаспорядителя)),CASE WHEN s.КодПодразделенияРаспорядителя IS NOT NULL THEN N'#'+CONVERT(nvarchar(11),s.КодПодразделенияРаспорядителя) END)"
     };
 
     /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>

@@ -19,6 +19,9 @@ public interface IStorePreferences
 /// <summary>Тот же механизм vwНастройки, что и у Persons. Контекст SQL определяет владельца.</summary>
 public sealed class StorePreferences(DbManager users, Employee actor, Func<Task<string?>>? principal = null) : IStorePreferences
 {
+    /// <summary>Совместимое чтение без поставщика principal. Запись по этому пути запрещена.</summary>
+    public StorePreferences(DbManager users, Employee actor) : this(users, actor, null) { }
+
     private sealed class Row
     {
         public string Name { get; set; } = "";
@@ -26,7 +29,7 @@ public sealed class StorePreferences(DbManager users, Employee actor, Func<Task<
         public string? Inherited { get; set; }
     }
 
-    internal sealed class Snapshot : Dictionary<string,string>
+    internal sealed class Snapshot() : Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
     {
         internal string? InheritedChecks { get; set; }
     }
