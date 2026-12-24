@@ -24,17 +24,35 @@ public sealed class StoreDirectoryRow
     public int Total { get; init; }
 
     /// <summary>Читает страницу по фрагменту текста или точному коду через представление с ограничением доступа.</summary>
+    public static Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token) =>
+        ReadAsync(persons,actor,text,page,size,excluded,kind,types,token,null);
+
+    /// <summary>Читает страницу с независимыми условиями и обязательными ограничениями входа.</summary>
     public static async Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
-        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token)
+        int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter)
     {
         if (actor.Id <= 0) throw new UnauthorizedAccessException("Не определён сотрудник.");
         if (page < 1 || size is < 1 or > 999) throw new ArgumentOutOfRangeException(nameof(page));
+        if (filter != null)
+        {
+            var lists = new[] { filter.Store,filter.Type,filter.Storage,filter.Keeper,filter.Manager,
+                filter.ManagerDepartment,filter.Resource,filter.Agreement };
+            var texts = new[] { filter.Text,filter.Name,filter.Iban,filter.Department,filter.Description };
+            var parameters = lists.Sum(x => x?.Ids.Length ?? 0) + excluded.Length + types.Length
+                + texts.Sum(x => ((x?.Value.Length ?? 0) + 1) / 2);
+            if (parameters > 2050) throw new FormatException("Слишком много параметров поиска.");
+            text = "";
+        }
         text = text.Trim();
         if (text.Length > 255) throw new FormatException("Введите не более 255 символов.");
         int? code = text.Length is > 0 and <= 9 && text.All(char.IsAsciiDigit) ? int.Parse(text) : null;
         var literal = text.Replace("~","~~").Replace("%","~%").Replace("_","~_").Replace("[","~[");
-        return (await persons.QueryRequiredAsync<StoreDirectoryRow>(SQLQueries.SELECT_StoreDirectoryPage,
+        var args = new Dapper.DynamicParameters(
             new { Excluded = excluded, Kind = kind, Types = types, FilterTypes = types.Length > 0, Code = code, Pattern = text.Length == 0 ? null : $"%{literal}%",
-                Start = (long)(page - 1) * size + 1, Finish = (long)page * size }, token)).ToArray();
+                Start = (long)(page - 1) * size + 1, Finish = (long)page * size });
+        var sql = SQLQueries.StorePageSql(filter ?? new(), args, filter == null);
+        token.ThrowIfCancellationRequested();
+        return (await persons.QueryRequiredAsync<StoreDirectoryRow>(sql,args,token)).ToArray();
     }
 }

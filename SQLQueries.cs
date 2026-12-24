@@ -8,22 +8,202 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>DS_user, личные настройки Stores и общий default.</summary>
+    internal const string SELECT_StorePreferences = """
+        SELECT p.Параметр AS Name, ISNULL(s.Значение,p.ЗначениеПоУмолчанию) AS Value
+        FROM dbo.НастройкиПараметры p
+        LEFT JOIN dbo.vwНастройки s ON s.Параметр=p.Параметр
+          AND s.КодНастройкиКлиента IN (0,@Clid) AND s.КодНастройкиОбщей=0
+        WHERE p.Параметр IN @Keys
+        ORDER BY p.Параметр, s.КодНастройкиКлиента
+        """;
+    /// <summary>Одинаковые ограничения подбора и разрешения по ID. Договоры читаются только на DS_doc.</summary>
+    internal static string StoreLookupSql(Stores.StoreCatalog catalog)
+    {
+        var source = catalog switch
+        {
+            Stores.StoreCatalog.Store => """
+                SELECT s.КодСклада Id,s.Склад Name,s.IBAN Iban,t.Псевдоним TypeName,
+                    r.РесурсРус Resource,k.Кличка Keeper,m.Кличка Manager
+                FROM dbo.vwСклады s
+                JOIN dbo.ТипыСкладов t ON t.КодТипаСклада=s.КодТипаСклада
+                JOIN dbo.Ресурсы r ON r.КодРесурса=s.КодРесурса
+                LEFT JOIN dbo.vwЛица k ON k.КодЛица=s.КодХранителя
+                LEFT JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+                WHERE (@Manager IS NULL OR s.КодРаспорядителя=@Manager)
+                  AND (@Resource IS NULL OR s.КодРесурса=@Resource)
+                  AND (@GroupId IS NULL OR (ABS(@GroupId)=2 AND s.КодТипаСклада>=20)
+                    OR (ABS(@GroupId)=1 AND s.КодТипаСклада BETWEEN 1 AND 9)
+                    OR (@GroupId<0 AND s.КодТипаСклада=-1 AND s.КодСклада<0 AND s.КодРесурса=ABS(@GroupId)))
+                  AND (@Day IS NULL OR ((s.От IS NULL OR s.От<=@Day) AND (s.До IS NULL OR s.До>@Day)
+                    AND (s.КодХранителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) WHERE КодЛица=s.КодХранителя))
+                    AND (s.КодРаспорядителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) WHERE КодЛица=s.КодРаспорядителя))))
+                """,
+            Stores.StoreCatalog.Type => """
+                SELECT КодТипаСклада Id, ТипСклада Name, КорневойРесурс Root FROM dbo.ТипыСкладов
+                WHERE (@GroupId IS NULL OR (ABS(@GroupId)=2 AND КодТипаСклада>20)
+                    OR (ABS(@GroupId)=1 AND КодТипаСклада BETWEEN 1 AND 9) OR (@GroupId<0 AND КодТипаСклада=-1))
+                """,
+            Stores.StoreCatalog.Resource => """
+                SELECT r.КодРесурса Id,r.РесурсРус Name FROM dbo.Ресурсы r
+                WHERE EXISTS (SELECT 1 FROM dbo.Ресурсы a WHERE a.КодРесурса IN @Ids AND a.L<=r.L AND a.R>=r.R)
+                """,
+            Stores.StoreCatalog.Storage => "SELECT КодМестаХранения Id,МестоХранения Name FROM dbo.МестаХранения",
+            Stores.StoreCatalog.Department => """
+                SELECT КодПодразделенияЛица Id,Подразделение Name FROM dbo.vwПодразделенияЛиц WHERE КодЛица IN @Ids
+                """,
+            Stores.StoreCatalog.Agreement => """
+                SELECT d.КодДокумента Id,d.НазваниеДокумента Name FROM dbo.vwДокументы d
+                WHERE EXISTS (SELECT 1 FROM dbo.ТипыДокументов c
+                    LEFT JOIN dbo.ТипыДокументов p ON p.КодТипаДокумента=c.Parent
+                    JOIN dbo.ТипыДокументов t ON t.L>=ISNULL(p.L,c.L) AND t.R<=ISNULL(p.R,c.R)
+                    WHERE c.КодТипаДокумента IN @Kinds AND t.КодТипаДокумента=d.КодТипаДокумента)
+                  AND (SELECT COUNT(DISTINCT x.КодЛица) FROM dbo.vwЛицаДокументов x
+                    WHERE x.КодДокумента=d.КодДокумента AND x.КодЛица IN @Ids)>=@Required
+                """,
+            _ => throw new ArgumentOutOfRangeException(nameof(catalog))
+        };
+        var store = catalog == Stores.StoreCatalog.Store;
+        return "SELECT TOP (@Take) q.* FROM (" + source + ") q WHERE (@Id IS NULL OR q.Id=@Id) " +
+            "AND q.Id NOT IN @Selected AND (@Search='' OR q.Name LIKE @Search ESCAPE '~'" +
+            (store ? " OR q.Iban LIKE @Search ESCAPE '~'" : "") + ") ORDER BY " +
+            (store ? "q.Keeper," : "") + "q.Name,q.Id";
+    }
+    /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>
+    internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy)
+    {
+        if (f.Query != null) throw new FormatException("Дополнительные условия пока недоступны.");
+        var clauses = new List<string>();
+        var count = 0;
+        string Parameter(object value, string? name = null)
+        {
+            name ??= "p" + count++;
+            args.Add(name,value);
+            return "@" + name;
+        }
+
+        string? Text(Stores.StoreText? input, params string[] columns)
+        {
+            if (input == null) return null;
+            var mode = input.Mode;
+            if (mode is <11 or >24 || input.Value.Length > 255) throw new FormatException("Неверное текстовое условие.");
+            var value = string.Join(" ",input.Value.Split(" \u00a0\t\n\r'\u0060\"_[]{}()/\\%@&$:;!?".ToCharArray(),
+                StringSplitOptions.RemoveEmptyEntries));
+            value = System.Text.RegularExpressions.Regex.Replace(value, @"\s+", " ").Trim();
+            if (value.Length == 0 && mode < 23)
+            {
+                if (input.Value.Length > 0) throw new FormatException("В условии нет слов для поиска.");
+                return null;
+            }
+            var words = value.Replace("~","~~").Split(' ');
+            string[] patterns = mode switch
+            {
+                13 or 14 => [Parameter("%" + string.Join("%",words) + "%")],
+                21 or 22 => [Parameter(value)],
+                23 or 24 => [Parameter("")],
+                _ => words.Select((x,i) => Parameter((mode is 17 or 18 ? "% " : "%") + x +
+                    (mode is 19 or 20 ? " %" : "%"), columns.Length == 4 && i == 0 ? "Pattern" : null)).ToArray()
+            };
+            string Match(string column)
+            {
+                var field = mode switch { 17 or 18 => $"(' ' + {column})",19 or 20 => $"({column} + ' ')",_ => column };
+                var parts = patterns.Select(p => mode >= 21 ? $"{field} = {p}" : $"{field} LIKE {p} ESCAPE '~'");
+                var join = mode is 15 or 16 or 18 or 20 ? " OR " : " AND ";
+                return (mode % 2 == 0 ? "NOT " : "") + "(" + string.Join(join,parts) + ")";
+            }
+            return "(" + string.Join(" OR ",columns.Select(Match)) + ")";
+        }
+
+        void Add(string? condition)
+        {
+            if (condition != null) clauses.Add(condition);
+        }
+        if (legacy) Add("""
+            (@Pattern IS NULL OR КодСклада=@Code
+               OR Склад LIKE @Pattern ESCAPE '~' OR IBAN LIKE @Pattern ESCAPE '~'
+               OR Филиал LIKE @Pattern ESCAPE '~' OR Примечание LIKE @Pattern ESCAPE '~')
+            """);
+        var general = Text(f.Text,"Склад","IBAN","Филиал","Примечание");
+        if (general != null)
+        {
+            var raw = f.Text!.Value;
+            if (raw.Length is >=1 and <=9 && raw.All(char.IsAsciiDigit))
+                general = $"({general} OR КодСклада={Parameter(int.Parse(raw),"Code")})";
+            Add(general);
+        }
+        var iban = Text(f.Iban,"IBAN");
+        Add(iban);
+        if (f.Name?.Mode == 10021) Add("Склад=" + Parameter(new string('_',21)));
+        else Add(iban == null ? Text(f.Name,"Склад","IBAN") : Text(f.Name,"Склад"));
+        Add(Text(f.Department,"Филиал"));
+        Add(Text(f.Description,"Примечание"));
+
+        void Codes(Stores.StoreList? list, string field)
+        {
+            if (list == null) return;
+            if (list.Ids.Length > 500 || list.Ids.Any(x => x <= 0 && !(field == "КодТипаСклада" && x == -1)))
+                throw new FormatException("Неверный список кодов.");
+            Add(list.Mode switch
+            {
+                1 or 2 when list.Ids.Length > 0 => field + (list.Mode == 1 ? " IN " : " NOT IN ") + Parameter(list.Ids.ToArray()),
+                3 => field + " IS NOT NULL", 4 => field + " IS NULL",
+                _ => throw new FormatException("Не задан список или режим отбора.")
+            });
+        }
+        Codes(f.Store,"КодСклада");
+        Codes(f.Type,"КодТипаСклада");
+        Codes(f.Storage,"КодМестаХранения");
+        Codes(f.Keeper,"КодХранителя");
+        Codes(f.Manager,"КодРаспорядителя");
+        Codes(f.ManagerDepartment,"КодПодразделенияРаспорядителя");
+        Codes(f.Resource,"КодРесурса");
+        Codes(f.Agreement,"КодДоговора");
+
+        if (f.Valid is {} valid)
+        {
+            if (valid.Mode is <0 or >4) throw new FormatException("Неверный режим даты.");
+            if (valid.Mode == 4) Add("От IS NULL AND До IS NULL");
+            else if (valid.Day is {} day)
+            {
+                if (day.Year < 1753) throw new FormatException("Дата вне диапазона SQL Server.");
+                var date = day.ToDateTime(TimeOnly.MinValue);
+                if (valid.Mode == 2) Add("От >= " + Parameter(date));
+                else if (valid.Mode == 3)
+                    Add(day == DateOnly.MaxValue ? "До IS NOT NULL" : "До <= " + Parameter(date.AddDays(1)));
+                else
+                {
+                    args.Add("Day",date);
+                    static string Active(string party) => $"""
+                        (s.{party} IS NULL OR EXISTS (SELECT 1 FROM dbo.vwКарточкиФизЛиц c
+                            WHERE c.КодЛица=s.{party} AND c.От<=@Day AND c.До>@Day)
+                        OR EXISTS (SELECT 1 FROM dbo.vwКарточкиЮрЛиц c
+                            WHERE c.КодЛица=s.{party} AND c.От<=@Day AND c.До>@Day))
+                        """;
+                    Add((valid.Mode == 1 ? "NOT " : "") + "((От IS NULL OR От<=@Day) AND (До IS NULL OR До>@Day) AND "
+                        + Active("КодХранителя") + " AND " + Active("КодРаспорядителя") + ")");
+                }
+            }
+        }
+        var sort = Stores.StorePreferenceSession.Sort(f.Sort).Replace("По ","До ");
+        if (sort == "") sort = "Склад";
+        if (!sort.Contains("КодСклада")) sort += ", КодСклада";
+        return SELECT_StoreDirectoryPage.Replace("/*sort*/",sort).Replace("/*filters*/",
+            string.Concat(clauses.Select(x => " AND (" + x + ")")));
+    }
     /// <summary>DS_person. Поиск по коду или общей строке в видимых складах с серверной пагинацией SQL Server 2008.</summary>
     internal const string SELECT_StoreDirectoryPage = """
         -- Один запрос для согласованного количества и строк страницы.
         WITH Stores AS (
             SELECT КодСклада AS Id, Склад AS Name, IBAN AS Iban, Филиал AS Branch,
                    Примечание AS Note, От AS ValidFrom, DATEADD(day,-1,До) AS ValidThrough,
-                   COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY Склад, КодСклада) AS Position
-            FROM dbo.vwСклады
+                   COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY /*sort*/) AS Position
+            FROM dbo.vwСклады s
             WHERE КодСклада NOT IN @Excluded
               AND (@FilterTypes=0 OR КодТипаСклада IN @Types)
-              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1)
+              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1 AND КодСклада<0 AND КодРесурса=CASE WHEN @Kind=-2 THEN 2 ELSE 1 END)
                    OR (@Kind IN (2,-2) AND КодТипаСклада>20)
                    OR (@Kind NOT IN (2,-2) AND КодТипаСклада BETWEEN 1 AND 9))
-              AND (@Pattern IS NULL OR КодСклада=@Code
-               OR Склад LIKE @Pattern ESCAPE '~' OR IBAN LIKE @Pattern ESCAPE '~'
-               OR Филиал LIKE @Pattern ESCAPE '~' OR Примечание LIKE @Pattern ESCAPE '~')
+              /*filters*/
         )
         SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, Total
         FROM Stores WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
