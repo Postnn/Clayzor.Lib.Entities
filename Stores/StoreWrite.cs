@@ -67,7 +67,7 @@ public static class StoreWrite
         Code("КодТипаСклада",c.Type);
         if(StoreRules.Contract(c)) Code("КодДоговора",c.Agreement);
         p.Add("Склад",c.Name);
-        p.Add("IBAN",c.Iban);
+        p.Add("IBAN",c.Iban??"");
         p.Add("Филиал",c.Branch??"");
         p.Add("Примечание",c.Note??"");
         p.Add("От",c.Start,DbType.DateTime);
@@ -90,6 +90,14 @@ public static class StoreWrite
             CommandDefinition Cmd(string sql,object args)=>new(sql,args,tx,cancellationToken:token);
             var root=await access.ValidateCardAsync(tx,actor,value,token);
             var card=StoreRules.Prepare(value,root);
+            // Исторические реквизиты нельзя получить от клиента. Снимок сверяется с БД до SP.
+            if(original.Id>0 && original.Type==card.Type)
+            {
+                if(!StoreRules.Bank(card.Type)) card=card with{Branch=original.Branch};
+                if(card.Type!=2 && !card.Unknown && !original.Unknown) card=card with{Iban=original.Iban};
+                if(!StoreRules.Warehouse(card.Type))
+                    card=card with{Storage=original.Storage,Department=original.Department};
+            }
             var allowed=await connection.QuerySingleOrDefaultAsync<StoreOption>(Cmd(SQLQueries.StoreReferencesAllowed,card));
             if(root<=0 || allowed?.Root!=root) throw new UnauthorizedAccessException("Недоступны связанные данные склада.");
             async Task<StoreCard?> Read(int id)=>(await connection.QuerySingleOrDefaultAsync<StoreCard>(
