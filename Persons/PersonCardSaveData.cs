@@ -12,7 +12,7 @@ public static class PersonCardSaveData
     private static readonly HashSet<string> PersonFields = new(StringComparer.Ordinal)
     {
         "КодЛица", "КодБизнесПроекта", "Проверено", "Кличка", "КодТерритории", "ИНН", "ОГРН", "ОКПО",
-        "Примечание", "ГосОрганизация", "БИК", "КорСчет", "БИКРКЦ", "SWIFT"
+        "ДатаРождения", "Примечание", "ГосОрганизация", "БИК", "КорСчет", "БИКРКЦ", "SWIFT"
     };
 
     static PersonCardSaveData() => DapperColumnMapper.RegisterColumnMap<PersonSaveIssue>();
@@ -40,17 +40,55 @@ public static class PersonCardSaveData
             async connection =>
             {
                 using var transaction = connection.BeginTransaction();
+                var rollbackAttempted = false;
                 try
                 {
                     var result = await SaveInTransactionAsync(connection, transaction, request, employee,
                         confirmation, requisitesOperation, cancellationToken);
-                    if (result.Status == PersonSaveStatus.Saved) transaction.Commit();
-                    else transaction.Rollback();
+                    if (result.Status == PersonSaveStatus.Saved)
+                    {
+                        try { transaction.Commit(); }
+                        catch (Exception commitError)
+                        {
+                            Exception? rollbackError = null;
+                            if (!rollbackAttempted)
+                            {
+                                rollbackAttempted = true;
+                                try { transaction.Rollback(); }
+                                catch (Exception error) { rollbackError = error; }
+                            }
+                            throw new PersonSaveUnknownOutcomeException("Commit", commitError, rollbackError);
+                        }
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (!rollbackAttempted)
+                            {
+                                rollbackAttempted = true;
+                                transaction.Rollback();
+                            }
+                        }
+                        catch (Exception rollbackError)
+                        {
+                            throw new PersonSaveUnknownOutcomeException(result.Stage,
+                                new InvalidOperationException($"Операция отклонена: {result.Status}."), rollbackError);
+                        }
+                    }
                     return result;
                 }
-                catch
+                catch (Exception operationError) when (operationError is not PersonSaveUnknownOutcomeException)
                 {
-                    transaction.Rollback();
+                    if (!rollbackAttempted)
+                    {
+                        rollbackAttempted = true;
+                        try { transaction.Rollback(); }
+                        catch (Exception rollbackError)
+                        {
+                            throw new PersonSaveUnknownOutcomeException("Rollback", operationError, rollbackError);
+                        }
+                    }
                     throw;
                 }
             });
@@ -62,8 +100,9 @@ public static class PersonCardSaveData
         bool requisitesOperation, CancellationToken cancellationToken)
     {
         if (!Valid(request)) return Denied();
-        var writeGranted = request.WhatDo == SaveAction.СоздатьЛицо || await HasWriteAccessAsync(
-            connection, transaction, request.КодЛица, cancellationToken);
+        var writeGranted = request.WhatDo == SaveAction.СоздатьЛицо
+            ? CanCreate(request, currentUser)
+            : await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken);
         if (!writeGranted || confirmation is not null && !ValidConfirmation(confirmation, request, currentUser, writeGranted))
             return Denied();
         var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
@@ -101,12 +140,20 @@ public static class PersonCardSaveData
         PersonDuplicatePolicy.SameSnapshot(confirmation.ExpectedSnapshot, confirmation.ActualSnapshot) &&
         PersonDuplicatePolicy.CanContinue(confirmation.Issues, writeGranted, currentUser, request.КодЛица);
 
+    private static bool CanCreate(PersonCardForSave request, Employee currentUser) =>
+        request is not IndividualCardForSave ||
+        !request.Проверено && (!request.КодБизнесПроекта.HasValue || PersonAccessPolicy.CanSelectBusinessProject(currentUser));
+
     private static async Task<bool> HasWriteAccessAsync(System.Data.Common.DbConnection connection,
-        System.Data.Common.DbTransaction transaction, int personId, CancellationToken cancellationToken)
+        System.Data.Common.DbTransaction transaction, PersonCardForSave request, Employee currentUser,
+        CancellationToken cancellationToken)
     {
         var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonAccessSnapshot,
-            new { PersonId = personId }, transaction, cancellationToken: cancellationToken))).SingleOrDefault();
-        return access is not null && access.AccessLevel >= (int)PersonAccessLevel.ResponsibleForPerson;
+            new { PersonId = request.КодЛица }, transaction, cancellationToken: cancellationToken))).SingleOrDefault();
+        if (access is null || access.AccessLevel < (int)PersonAccessLevel.ResponsibleForPerson) return false;
+        if (request is not IndividualCardForSave) return true;
+        if (access.PersonType != 2 || request.Проверено != access.Verified) return false;
+        return request.КодБизнесПроекта == access.BusinessProjectId || PersonAccessPolicy.CanSelectBusinessProject(currentUser);
     }
 
     private static DynamicParameters Parameters(PersonCardForSave request, bool check)
@@ -129,5 +176,8 @@ public static class PersonCardSaveData
     private sealed class AccessRow
     {
         public int AccessLevel { get; set; }
+        public int PersonType { get; set; }
+        public int? BusinessProjectId { get; set; }
+        public bool Verified { get; set; }
     }
 }

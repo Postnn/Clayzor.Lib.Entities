@@ -26,20 +26,35 @@ public static class PersonCardPeriodData
         DateTime? from, DateTime? to, CancellationToken cancellationToken = default)
     {
         if (personId <= 0) return null;
+        var openStart = new DateTime(1980, 1, 1);
+        var openEnd = new DateTime(2050, 1, 1);
+        if (from is { } start && (start.Date < openStart || start.Date >= openEnd) ||
+            to is { } end && (end.Date < openStart || end.Date > openEnd) ||
+            from.HasValue && to.HasValue && from.Value.Date > to.Value.Date) return null;
         var access = await PersonAccessData.ReadSnapshotAsync(db, personId, cancellationToken);
         if (access is null || access.Level == PersonAccessLevel.None) return null;
+        DateTime? exclusiveTo = !to.HasValue || to.Value.Date >= openEnd ? null : to.Value.Date.AddDays(1);
         var rows = await db.QueryRequiredAsync<PersonCardPeriodRow>(SQLQueries.SELECT_PersonCardFreePeriod,
-            new { PersonId = personId, From = from?.Date, To = to?.Date }, cancellationToken);
+            new { PersonId = personId, From = from?.Date, To = exclusiveTo }, cancellationToken);
         return rows.SingleOrDefault();
     }
 
     /// <summary>Возвращает PersonID/From/To; 1980/2050 становятся открытыми, До вычитается один день.</summary>
-    public static PersonCardPeriodChoice? ToChoice(PersonCardPeriodRow? row)
+    public static PersonCardPeriodChoice? ToChoice(PersonCardPeriodRow? row, DateTime? requestedTo = null)
     {
         if (row is null || row.Valid != 1 || row.From is not { } from || row.To is not { } to ||
             from >= new DateTime(2050, 1, 1) || from >= to) return null;
+        var openEnd = new DateTime(2050, 1, 1);
+        var lastClosedDay = openEnd.AddDays(-1);
+        DateTime? inclusiveTo;
+        if (to == openEnd)
+            inclusiveTo = requestedTo?.Date == lastClosedDay
+                ? DateTime.SpecifyKind(lastClosedDay, DateTimeKind.Unspecified)
+                : null;
+        else
+            inclusiveTo = DateTime.SpecifyKind(to.Date.AddDays(-1), DateTimeKind.Unspecified);
         return new(row.PersonId,
             from == new DateTime(1980, 1, 1) ? null : DateTime.SpecifyKind(from.Date, DateTimeKind.Unspecified),
-            to == new DateTime(2050, 1, 1) ? null : DateTime.SpecifyKind(to.Date.AddDays(-1), DateTimeKind.Unspecified));
+            inclusiveTo);
     }
 }
