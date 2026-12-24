@@ -94,11 +94,16 @@ public static class StoreLookup
         if (id.HasValue && (id == 0 || selected.Contains(id.Value))) return [];
         if (scope.Catalog is StoreCatalog.Bank or StoreCatalog.Keeper)
         {
+            static StoreOption Face(PersonLookup person) => new()
+            {
+                Id = person.Id,
+                Name = string.IsNullOrEmpty(person.Name) ? $"#{person.Id}" : person.Name
+            };
             var filter = new KeeperFilter { IsBank = scope.Catalog == StoreCatalog.Bank ? true : null, NotIds = selected };
             if (id.HasValue)
             {
                 var person = await PersonSimpleLookupData.GetByIdAsync(persons,filter,id,token);
-                return person == null ? [] : [new() { Id = person.Id, Name = person.Name }];
+                return person == null ? [] : [Face(person)];
             }
             if (!string.IsNullOrWhiteSpace(text))
             {
@@ -110,10 +115,10 @@ public static class StoreLookup
                     query.ToParameters(limit + excluded.Count),token);
                 token.ThrowIfCancellationRequested();
                 return matches.Where(x => !excluded.Contains(x.Id)).Take(limit)
-                    .Select(x => new StoreOption { Id=x.Id, Name=x.Name }).ToArray();
+                    .Select(Face).ToArray();
             }
             var people = await PersonSimpleLookupData.SearchAsync(persons,filter,text,false,limit,token);
-            return people.Take(limit).Select(x => new StoreOption { Id=x.Id,Name=x.Name }).ToArray();
+            return people.Take(limit).Select(Face).ToArray();
         }
         var db = scope.Catalog == StoreCatalog.Agreement
             ? documents ?? throw new InvalidOperationException("Нет подключения к документам.") : persons;
