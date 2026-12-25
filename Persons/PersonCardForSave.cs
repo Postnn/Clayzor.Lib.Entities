@@ -137,15 +137,17 @@ public sealed record PersonSaveOperationResult(PersonSaveStatus Status, int NewI
 /// <summary>Определяет Check отдельно от Verified, клиентского Confirmed и права записи.</summary>
 public static class PersonCardSavePolicy
 {
-    /// <summary>Для существующих правок Check=true; новая запись использует только подтверждённый снимок и роли.</summary>
+    /// <summary>Действие 2 ставит Check=writeGranted; версии 1/3 ставят Check по типу операции или валидному подтверждению.</summary>
     public static bool Check(PersonCardForSave request, Employee currentUser, bool writeGranted,
         PersonSaveConfirmation? confirmation, bool requisitesOperation)
     {
-        if (request.WhatDo is SaveAction.РедактироватьЛицо or SaveAction.РедактироватьКарточку) return writeGranted;
-        if (requisitesOperation && request.WhatDo == SaveAction.СоздатьКарточку) return writeGranted;
-        if (confirmation is null) return false;
-        return confirmation.TargetPersonId == request.КодЛица &&
-            PersonDuplicatePolicy.SameSnapshot(confirmation.ExpectedSnapshot, confirmation.ActualSnapshot) &&
-            PersonDuplicatePolicy.CanContinue(confirmation.Issues, writeGranted, currentUser, request.КодЛица);
+        if (!writeGranted) return false;
+        if (request.WhatDo == SaveAction.РедактироватьЛицо) return true;
+        if (confirmation is not null)
+            return confirmation.TargetPersonId == request.КодЛица &&
+                string.Equals(confirmation.ExpectedSnapshot, confirmation.ActualSnapshot, StringComparison.Ordinal) &&
+                PersonDuplicatePolicy.CanContinue(confirmation.Issues, writeGranted, currentUser, request.КодЛица);
+        if (request.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) return requisitesOperation;
+        return false;
     }
 }

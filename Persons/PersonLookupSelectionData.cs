@@ -73,8 +73,13 @@ public static class PersonLookupSelectionData
     }
 
     /// <summary>Возвращает контакт только при совпадении владельца, типа и доступа.</summary>
+    public static Task<PersonContactLookup?> GetContactByIdAsync(DbManager db, int personId,
+        IReadOnlyList<int> typeIds, int id, CancellationToken cancellationToken = default) =>
+        GetContactByIdAsync(db, personId, typeIds, id, 0, cancellationToken);
+
+    /// <summary>Возвращает контакт с учётом предпочтительного типа владельца, контекста стороны и доступа.</summary>
     public static async Task<PersonContactLookup?> GetContactByIdAsync(DbManager db, int personId,
-        IReadOnlyList<int> typeIds, int id, int ownerType = 0, CancellationToken cancellationToken = default)
+        IReadOnlyList<int> typeIds, int id, int ownerType, CancellationToken cancellationToken = default)
     {
         if (personId <= 0 || id <= 0) return null;
         return (await db.QueryRequiredAsync<PersonContactLookup>(SQLQueries.SELECT_PersonContactLookupById,

@@ -24,9 +24,20 @@ public sealed record PersonCompositeSaveRequest(PersonCardForSave Card)
 public static class PersonCompositeSaveData
 {
     /// <summary>Выполняет один цикл без автоматического повтора и без SELECT для доказательства исхода.</summary>
-    public static async Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+    public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken = default) =>
+        SaveCoreAsync(persons, users, windowsPrincipal, request, cancellationToken,
+            PersonHistoricalWriteGate.IsAllowed(persons));
+
+    internal static Task<PersonSaveOperationResult> SaveIsolatedAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken = default,
-        bool allowHistoricalWrites = false)
+        bool allowHistoricalWrites = false) =>
+        SaveCoreAsync(persons, users, windowsPrincipal, request, cancellationToken,
+            allowHistoricalWrites && PersonHistoricalWriteGate.IsAllowed(persons));
+
+    private static async Task<PersonSaveOperationResult> SaveCoreAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken,
+        bool allowHistoricalWrites)
     {
         if (!allowHistoricalWrites && request.Card is IndividualCardForSave &&
             (request.UpdatePersonFirst || request.Card.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку))
@@ -46,7 +57,8 @@ public static class PersonCompositeSaveData
                     {
                         var person = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
                             request.Card.WithAction(SaveAction.РедактироватьЛицо), currentUser,
-                            request.Confirmation, false, cancellationToken);
+                            request.Confirmation, false, cancellationToken, allowHistoricalWrites: allowHistoricalWrites,
+                            refreshPersonFields: true);
                         if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person, ref rollbackAttempted);
                     }
                     var card = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,

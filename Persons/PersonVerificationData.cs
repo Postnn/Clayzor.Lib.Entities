@@ -8,9 +8,16 @@ namespace Clayzor.Lib.Entities.Persons;
 public static class PersonVerificationData
 {
     /// <summary>Читает актуальные поля под блокировкой и применяет желаемое состояние в той же транзакции.</summary>
+    public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int personId, int personType, bool expectedVerified, bool desiredVerified,
+        CancellationToken cancellationToken = default) =>
+        SaveAsync(persons, users, windowsPrincipal, personId, personType, expectedVerified, desiredVerified,
+            cancellationToken, confirmation: null);
+
+    /// <summary>Читает актуальные поля под блокировкой и применяет желаемое состояние с подтверждением совпадений.</summary>
     public static async Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, int personId, int personType, bool expectedVerified, bool desiredVerified,
-        CancellationToken cancellationToken = default, PersonSaveConfirmation? confirmation = null)
+        CancellationToken cancellationToken, PersonSaveConfirmation? confirmation)
     {
         if (personId <= 0 || personType is not (1 or 2) || expectedVerified == desiredVerified)
             return new(PersonSaveStatus.Denied, 0, [], "Verification");

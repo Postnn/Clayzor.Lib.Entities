@@ -20,16 +20,30 @@ public static class PersonCardSaveData
     /// <summary>Сохраняет физлицо с серверной политикой Check и свежей личностью.</summary>
     public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, IndividualCardForSave request, PersonSaveConfirmation? confirmation = null,
-        bool requisitesOperation = false, CancellationToken cancellationToken = default, bool allowHistoricalWrites = false) =>
+        bool requisitesOperation = false, CancellationToken cancellationToken = default) =>
         RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken,
-            allowHistoricalWrites: allowHistoricalWrites);
+            allowHistoricalWrites: PersonHistoricalWriteGate.IsAllowed(persons));
 
     /// <summary>Сохраняет юрлицо с серверной политикой Check и свежей личностью.</summary>
     public static Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, JuridicalCardForSave request, PersonSaveConfirmation? confirmation = null,
-        bool requisitesOperation = false, CancellationToken cancellationToken = default, bool allowHistoricalWrites = false) =>
+        bool requisitesOperation = false, CancellationToken cancellationToken = default) =>
         RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken,
-            allowHistoricalWrites: allowHistoricalWrites);
+            allowHistoricalWrites: PersonHistoricalWriteGate.IsAllowed(persons));
+
+    internal static Task<PersonSaveOperationResult> SaveIsolatedAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, IndividualCardForSave request, PersonSaveConfirmation? confirmation = null,
+        bool requisitesOperation = false, CancellationToken cancellationToken = default,
+        bool allowHistoricalWrites = false) =>
+        RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken,
+            allowHistoricalWrites: allowHistoricalWrites && PersonHistoricalWriteGate.IsAllowed(persons));
+
+    internal static Task<PersonSaveOperationResult> SaveIsolatedAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, JuridicalCardForSave request, PersonSaveConfirmation? confirmation = null,
+        bool requisitesOperation = false, CancellationToken cancellationToken = default,
+        bool allowHistoricalWrites = false) =>
+        RunAsync(persons, users, windowsPrincipal, request, confirmation, requisitesOperation, cancellationToken,
+            allowHistoricalWrites: allowHistoricalWrites && PersonHistoricalWriteGate.IsAllowed(persons));
 
     internal static async Task<PersonSaveOperationResult> RunAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, PersonCardForSave request, PersonSaveConfirmation? confirmation,
@@ -104,16 +118,29 @@ public static class PersonCardSaveData
         System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
         PersonCardForSave request, Employee currentUser, PersonSaveConfirmation? confirmation,
         bool requisitesOperation, CancellationToken cancellationToken, int minimumAccessLevel = 2,
-        bool? expectedVerified = null, bool allowHistoricalWrites = false)
+        bool? expectedVerified = null, bool allowHistoricalWrites = false, bool refreshPersonFields = false)
     {
         if (!allowHistoricalWrites && request is IndividualCardForSave &&
             request.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) return Denied();
         if (!Valid(request)) return Denied();
+        AccessRow? access = null;
         var writeGranted = request.WhatDo == SaveAction.СоздатьЛицо
             ? CanCreate(request, currentUser)
-            : await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken, minimumAccessLevel, expectedVerified);
+            : (access = await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken, minimumAccessLevel, expectedVerified)) is not null;
         if (!writeGranted || confirmation is not null && !ValidConfirmation(confirmation, request, currentUser, writeGranted))
             return Denied();
+        if (refreshPersonFields && request.WhatDo == SaveAction.РедактироватьЛицо && access is not null)
+        {
+            request.Кличка = access.Nickname;
+            request.КодТерритории = access.TerritoryId;
+            request.ИНН = access.Inn;
+            request.ОГРН = access.Ogrn;
+            request.ОКПО = access.Okpo;
+            if (request is IndividualCardForSave individual)
+                individual.ДатаРождения = access.Birthday;
+            request.Примечание = access.Comment;
+            request.Проверено = access.Verified;
+        }
         var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
         var parameters = Parameters(request, check);
         var procedure = request is IndividualCardForSave
@@ -152,18 +179,19 @@ public static class PersonCardSaveData
     private static bool CanCreate(PersonCardForSave request, Employee currentUser) =>
         !request.Проверено && (!request.КодБизнесПроекта.HasValue || PersonAccessPolicy.CanSelectBusinessProject(currentUser));
 
-    private static async Task<bool> HasWriteAccessAsync(System.Data.Common.DbConnection connection,
+    private static async Task<AccessRow?> HasWriteAccessAsync(System.Data.Common.DbConnection connection,
         System.Data.Common.DbTransaction transaction, PersonCardForSave request, Employee currentUser,
         CancellationToken cancellationToken, int minimumAccessLevel, bool? expectedVerified)
     {
-        var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonAccessSnapshot,
+        var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonCardAccessSnapshot,
             new { PersonId = request.КодЛица, CardId = request.КодКарточки }, transaction,
             cancellationToken: cancellationToken))).SingleOrDefault();
-        if (access is null || access.AccessLevel < minimumAccessLevel) return false;
-        if (expectedVerified.HasValue && access.Verified != expectedVerified.Value) return false;
+        if (access is null || access.AccessLevel < minimumAccessLevel) return null;
+        if (expectedVerified.HasValue && access.Verified != expectedVerified.Value) return null;
         var expectedType = request is IndividualCardForSave ? 2 : 1;
-        if (access.PersonType != expectedType || !expectedVerified.HasValue && request.Проверено != access.Verified) return false;
-        return request.КодБизнесПроекта == access.BusinessProjectId || PersonAccessPolicy.CanSelectBusinessProject(currentUser);
+        if (access.PersonType != expectedType || !expectedVerified.HasValue && request.Проверено != access.Verified) return null;
+        return request.КодБизнесПроекта == access.BusinessProjectId || PersonAccessPolicy.CanSelectBusinessProject(currentUser)
+            ? access : null;
     }
 
     private static DynamicParameters Parameters(PersonCardForSave request, bool check)
@@ -189,5 +217,12 @@ public static class PersonCardSaveData
         public int PersonType { get; set; }
         public int? BusinessProjectId { get; set; }
         public bool Verified { get; set; }
+        public string? Nickname { get; set; }
+        public int? TerritoryId { get; set; }
+        public string? Inn { get; set; }
+        public string? Ogrn { get; set; }
+        public string? Okpo { get; set; }
+        public DateTime? Birthday { get; set; }
+        public string? Comment { get; set; }
     }
 }

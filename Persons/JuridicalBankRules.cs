@@ -1,8 +1,21 @@
 namespace Clayzor.Lib.Entities.Persons;
 
 /// <summary>Подтверждённый ответ поиска банка; HasSwift отличает отсутствие поля от пустого SWIFT.</summary>
-public sealed record JuridicalBankSelection(string? Bik, string? CorrespondentAccount, string? Swift, bool HasSwift,
-    bool HasBik = true, bool HasCorrespondentAccount = true);
+public sealed record JuridicalBankSelection(string? Bik, string? CorrespondentAccount, string? Swift, bool HasSwift)
+{
+    /// <summary>Признак наличия БИК в ответе поиска.</summary>
+    public bool HasBik { get; init; } = true;
+    /// <summary>Признак наличия корреспондентского счёта в ответе поиска.</summary>
+    public bool HasCorrespondentAccount { get; init; } = true;
+
+    /// <summary>Ответ поиска с явным указанием присутствующих банковских полей.</summary>
+    public JuridicalBankSelection(string? Bik, string? CorrespondentAccount, string? Swift, bool HasSwift,
+        bool HasBik, bool HasCorrespondentAccount) : this(Bik, CorrespondentAccount, Swift, HasSwift)
+    {
+        this.HasBik = HasBik;
+        this.HasCorrespondentAccount = HasCorrespondentAccount;
+    }
+}
 
 /// <summary>Поколение поиска банка, привязанное к режиму и территории.</summary>
 public sealed record JuridicalBankSearchRequest(long Version, bool BankMode, int? TerritoryId);
@@ -58,7 +71,7 @@ public sealed class JuridicalBankSession
         if (string.IsNullOrWhiteSpace(card.Кличка)) errors.Add("Укажите псевдоним юридического лица.");
         if (creating && card.КодТерритории is not > 0) errors.Add("Укажите страну регистрации.");
         if (creating && typeCount == 0) errors.Add("Укажите хотя бы один тип лица.");
-        if (creating && responsibleCount == 0) errors.Add("Укажите ответственного сотрудника.");
+        if (responsibleCount == 0) errors.Add("Укажите ответственного сотрудника.");
         Length(errors, card.БИК, 15, "БИК");
         Length(errors, card.SWIFT, 15, "SWIFT");
         Length(errors, card.КорСчет, 20, "Корреспондентский счёт");

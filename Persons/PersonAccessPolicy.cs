@@ -3,7 +3,15 @@ using Clayzor.Lib.Entities.Inventory;
 namespace Clayzor.Lib.Entities.Persons;
 
 /// <summary>Фактические права на лицо без сведений из закрытых разделов.</summary>
-public sealed record PersonAccessSnapshot(int PersonId, PersonAccessLevel Level, bool Verified, int PersonType = 0);
+public sealed record PersonAccessSnapshot(int PersonId, PersonAccessLevel Level, bool Verified)
+{
+    /// <summary>Фактический тип лица, если он прочитан снимком доступа.</summary>
+    public int PersonType { get; init; }
+
+    /// <summary>Снимок доступа с типом лица.</summary>
+    public PersonAccessSnapshot(int PersonId, PersonAccessLevel Level, bool Verified, int PersonType)
+        : this(PersonId, Level, Verified) => this.PersonType = PersonType;
+}
 
 /// <summary>Снимок сотрудника и лица, связанный с поколением чтения.</summary>
 public sealed record PersonAccessContext(Employee? CurrentUser, PersonAccessSnapshot Snapshot, long Generation);

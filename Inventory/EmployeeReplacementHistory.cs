@@ -28,13 +28,45 @@ public sealed record EmployeeReplacementHistoryItem
 /// <summary>Разделяет историю «кого замещает» и «кто замещает» без команды завершения.</summary>
 public static class EmployeeReplacementHistory
 {
-    /// <summary>Читает оба направления одним набором; фильтрация выполняется по неизменным кодам сторон.</summary>
-    public static async Task<IReadOnlyList<EmployeeReplacementHistoryItem>> ReadAsync(DbManager db,
+    /// <summary>Читает оба направления одним набором, ограниченным доступом текущего SQL principal.</summary>
+    public static Task<IReadOnlyList<EmployeeReplacementHistoryItem>> ReadAsync(DbManager db,
+        int employeeId, CancellationToken cancellationToken = default) =>
+        ReadCoreAsync(db, employeeId, null, null, cancellationToken);
+
+    /// <summary>Проверяет свежего сотрудника по principal, совпадение ActorId и доступ к целевому сотруднику.</summary>
+    public static async Task<bool> HasAccessAsync(DbManager db, string? windowsPrincipal, int actorId,
         int employeeId, CancellationToken cancellationToken = default)
+    {
+        if (actorId <= 0 || employeeId <= 0 || string.IsNullOrWhiteSpace(windowsPrincipal)) return false;
+        var employee = await Employee.GetCurrentAsync(db, windowsPrincipal, cancellationToken);
+        if (employee is not { Id: > 0 } || employee.Id != actorId) return false;
+        return await HasAccessAsync(db, windowsPrincipal, actorId, employeeId, true, cancellationToken);
+    }
+
+    /// <summary>Проверяет доступ без повторного разрешения уже подтверждённого ActorId по SQL principal.</summary>
+    public static async Task<bool> HasAccessAsync(DbManager db, string? windowsPrincipal, int actorId,
+        int employeeId, bool actorConfirmed, CancellationToken cancellationToken = default)
+    {
+        if (!actorConfirmed || actorId <= 0 || employeeId <= 0 || string.IsNullOrWhiteSpace(windowsPrincipal)) return false;
+        return (await db.QueryRequiredAsync<int>(SQLQueries.SELECT_EmployeeReplacementAccess,
+            new { EmployeeId = employeeId, ActorId = actorId, Login = windowsPrincipal }, cancellationToken)).FirstOrDefault() == 1;
+    }
+
+    /// <summary>Читает историю с примечаниями только после свежего подтверждения права; при отказе не выполняет чтение.</summary>
+    public static async Task<IReadOnlyList<EmployeeReplacementHistoryItem>> ReadAuthorizedAsync(DbManager db,
+        string? windowsPrincipal, int actorId, int employeeId, CancellationToken cancellationToken = default)
+    {
+        if (!await HasAccessAsync(db, windowsPrincipal, actorId, employeeId, true, cancellationToken)) return [];
+        return await ReadCoreAsync(db, employeeId, actorId, windowsPrincipal, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<EmployeeReplacementHistoryItem>> ReadCoreAsync(DbManager db,
+        int employeeId, int? actorId, string? windowsPrincipal, CancellationToken cancellationToken)
     {
         if (employeeId <= 0) return [];
         return (await db.QueryRequiredAsync<EmployeeReplacementHistoryItem>(
-            SQLQueries.SELECT_EmployeeReplacementHistory, new { EmployeeId = employeeId }, cancellationToken)).ToArray();
+            SQLQueries.SELECT_EmployeeReplacementHistory,
+            new { EmployeeId = employeeId, ActorId = actorId, Login = windowsPrincipal }, cancellationToken)).ToArray();
     }
 
     /// <summary>Замещения, в которых сотрудник является замещаемым.</summary>

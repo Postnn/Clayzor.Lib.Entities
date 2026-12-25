@@ -55,7 +55,12 @@ public static class PersonPhoneData
         }
         var area = (await db.QueryRequiredAsync<PersonPhoneArea>(SQLQueries.SELECT_PersonPhoneArea,
             new { Phone = number }, cancellationToken)).FirstOrDefault();
-        if (area is null) return input with { Number = number };
+        if (area is null)
+        {
+            if (countryEmpty) return input with { Number = number, Direction = "" };
+            var localNumber = new string(input.Number.Where(char.IsDigit).ToArray());
+            return input with { Number = localNumber, Direction = "" };
+        }
         var withoutCountry = number.StartsWith(area.CountryCode, StringComparison.Ordinal)
             ? number[area.CountryCode.Length..] : number;
         var cityLength = Math.Min(area.CityCodeLength ?? area.CityCode.Length, withoutCountry.Length);

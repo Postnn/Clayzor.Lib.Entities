@@ -69,9 +69,20 @@ public static class NaturalPersonData
     }
 
     /// <summary>Удаляет версию одной атомарной командой; нулевое число строк означает отказ или конкурентное изменение.</summary>
-    public static async Task<PersonSaveOperationResult> DeleteAsync(DbManager persons, DbManager users,
+    public static Task<PersonSaveOperationResult> DeleteAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default) =>
+        DeleteCoreAsync(persons, users, windowsPrincipal, cardId, personId, cancellationToken,
+            PersonHistoricalWriteGate.IsAllowed(persons));
+
+    internal static Task<PersonSaveOperationResult> DeleteIsolatedAsync(DbManager persons, DbManager users,
         string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default,
-        bool allowHistoricalWrites = false)
+        bool allowHistoricalWrites = false) =>
+        DeleteCoreAsync(persons, users, windowsPrincipal, cardId, personId, cancellationToken,
+            allowHistoricalWrites && PersonHistoricalWriteGate.IsAllowed(persons));
+
+    private static async Task<PersonSaveOperationResult> DeleteCoreAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken,
+        bool allowHistoricalWrites)
     {
         if (!allowHistoricalWrites || cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
