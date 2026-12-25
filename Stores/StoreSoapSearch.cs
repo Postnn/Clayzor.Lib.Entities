@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Data;
+using Dapper;
 using Clayzor.Lib.DALC;
 using Clayzor.Lib.Entities.Inventory;
 
@@ -19,13 +21,13 @@ public static class StoreSoapSearch
         return id;
     }
 
-    private static object Parameters(string? text,string? parameters)
+    private static DynamicParameters Parameters(string? text,string? parameters,out bool dated)
     {
         if(text?.Length>4000 || parameters?.Length>4096) throw new FormatException("Слишком длинное условие.");
         var scalar=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         HashSet<int>? types=null;
         var excluded=new HashSet<int>();
-        bool actual=false;
+        DateOnly? day=null;
         if(!string.IsNullOrEmpty(parameters))
         foreach(var part in parameters.Split('&'))
         {
@@ -47,17 +49,22 @@ public static class StoreSoapSearch
                     excluded.Add(Code(pair[1]));
                     break;
                 case "storeactual":
-                    if(pair[1] is not ("1" or "0")) throw new FormatException("Неверный режим storeactual.");
-                    actual=true;
+                    if(pair[1] is "1" or "0") throw new NotSupportedException("Сокращения storeactual не определены.");
+                    if(pair[1].Length!=8 || !DateOnly.TryParseExact(pair[1],"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var date))
+                        throw new FormatException("Неверная дата storeactual.");
+                    if(day.HasValue && day.Value!=date) throw new FormatException("Противоречивые даты storeactual.");
+                    day=date;
                     break;
                 default: throw new FormatException("Неизвестный параметр поиска.");
             }
         }
-        if(actual) throw new NotSupportedException("Семантика storeactual ожидает решения D5.");
         if(types?.Count>500 || excluded.Count>500) throw new FormatException("Слишком много кодов.");
         int? Get(string name)=>scalar.TryGetValue(name,out var id)?id:null;
-        return new{SearchText=text,Keeper=Get("storekeeper"),Manager=Get("storemanager"),Resource=Get("storeresource"),
-            AllTypes=types==null,Types=types?.ToArray()??Array.Empty<int>(),Excluded=excluded.ToArray()};
+        var args=new DynamicParameters(new{SearchText=text,Keeper=Get("storekeeper"),Manager=Get("storemanager"),Resource=Get("storeresource"),
+            AllTypes=types==null,Types=types?.ToArray()??Array.Empty<int>(),Excluded=excluded.ToArray()});
+        dated=day.HasValue;
+        if(day is {} value) args.Add("D",value.ToDateTime(TimeOnly.MinValue),DbType.Date);
+        return args;
     }
 
     /// <summary>Коды совпадений текущего сотрудника. Наружу передаётся только количество.</summary>
@@ -65,7 +72,8 @@ public static class StoreSoapSearch
     {
         if(actor.Id<=0) throw new UnauthorizedAccessException();
         token.ThrowIfCancellationRequested();
-        var rows=await persons.QueryRequiredAsync<Match>(SQLQueries.StoreSoapSearch,Parameters(searchText,searchParams),token);
+        var args=Parameters(searchText,searchParams,out var dated);
+        var rows=await persons.QueryRequiredAsync<Match>(SQLQueries.StoreSoapSearch(dated),args,token);
         token.ThrowIfCancellationRequested();
         return rows.Select(x=>x.Id).ToArray();
     }

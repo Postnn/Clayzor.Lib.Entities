@@ -20,7 +20,10 @@ public static class SQLQueries
         """;
 
     // DS_person. Сервис V4 ищет упорядоченные слова в одной строке, включая кличку хранителя.
-    internal const string StoreSoapSearch="""
+    internal static string StoreSoapSearch(bool dated)=>StoreSoapBase+
+        (dated?StoreSoapValidAt:"")+" ORDER BY s.КодСклада";
+
+    private const string StoreSoapBase="""
         DECLARE @pattern nvarchar(max);
         SET @pattern=RTRIM(LTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(Инвентаризация.dbo.fn_SplitWords(@SearchText))));
         WHILE CHARINDEX('  ',@pattern)>0 SET @pattern=REPLACE(@pattern,'  ',' ');
@@ -34,7 +37,14 @@ public static class SQLQueries
           AND (@Resource IS NULL OR s.КодРесурса=@Resource)
           AND (@AllTypes=1 OR s.КодТипаСклада IN @Types)
           AND s.КодСклада NOT IN @Excluded
-        ORDER BY s.КодСклада
+        """;
+
+    private const string StoreSoapValidAt="""
+         AND (s.От IS NULL OR s.От<=@D) AND (s.До IS NULL OR s.До>@D)
+         AND (s.КодХранителя IS NULL OR EXISTS
+             (SELECT 1 FROM dbo.fn_ДействующиеЛица(@D) keeper WHERE keeper.КодЛица=s.КодХранителя))
+         AND (s.КодРаспорядителя IS NULL OR EXISTS
+             (SELECT 1 FROM dbo.fn_ДействующиеЛица(@D) manager WHERE manager.КодЛица=s.КодРаспорядителя))
         """;
 
     internal const string StoreReferencesAllowed="""
