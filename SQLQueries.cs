@@ -8,6 +8,24 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // DS_person. Сервис V4 ищет упорядоченные слова в одной строке, включая кличку хранителя.
+    internal const string StoreSoapSearch="""
+        DECLARE @pattern nvarchar(max);
+        SET @pattern=RTRIM(LTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(Инвентаризация.dbo.fn_SplitWords(@SearchText))));
+        WHILE CHARINDEX('  ',@pattern)>0 SET @pattern=REPLACE(@pattern,'  ',' ');
+        SET @pattern=N'%'+REPLACE(@pattern,N' ',N'% ')+N'%';
+        SELECT s.КодСклада AS Id
+        FROM dbo.vwСклады s
+        LEFT JOIN dbo.vwЛица k ON k.КодЛица=s.КодХранителя
+        WHERE (s.Склад+' '+s.IBAN+' '+k.Кличка) LIKE @pattern
+          AND (@Keeper IS NULL OR s.КодХранителя=@Keeper)
+          AND (@Manager IS NULL OR s.КодРаспорядителя=@Manager)
+          AND (@Resource IS NULL OR s.КодРесурса=@Resource)
+          AND (@AllTypes=1 OR s.КодТипаСклада IN @Types)
+          AND s.КодСклада NOT IN @Excluded
+        ORDER BY s.КодСклада
+        """;
+
     internal const string StoreReferencesAllowed="""
         SELECT t.КорневойРесурс AS Root
         FROM dbo.ТипыСкладов t
