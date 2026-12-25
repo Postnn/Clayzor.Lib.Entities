@@ -58,7 +58,7 @@ public static class PersonContactData
                 Parameters(command) with
                 {
                     ContextPersonId = contextPersonId, OriginalChangedAt = contact.ChangedAt,
-                    CurrentEmployeeId = currentUser.Id
+                    OriginalChangedBy = contact.ChangedBy, CurrentEmployeeId = currentUser.Id
                 }, cancellationToken: cancellationToken)));
         return affected == 1 ? new(PersonSaveStatus.Saved, command.Id, [], "Saved")
             : new(PersonSaveStatus.Conflict, 0, [], "Contact");
@@ -74,7 +74,9 @@ public static class PersonContactData
             return new(PersonSaveStatus.Denied, 0, [], "Employee");
         var affected = await persons.RunDbAsync(SQLQueries.BATCH_PersonContactWrite, contact,
             connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_PersonContact,
-                new { contact.Id, ContextPersonId = contextPersonId }, cancellationToken: cancellationToken)));
+                new { contact.Id, ContextPersonId = contextPersonId, OwnerType = contact.OwnerPersonType,
+                    OriginalChangedAt = contact.ChangedAt },
+                cancellationToken: cancellationToken)));
         return affected == 1 ? new(PersonSaveStatus.Saved, contact.Id, [], "Deleted")
             : new(PersonSaveStatus.Conflict, 0, [], "Contact");
     }
@@ -87,7 +89,7 @@ public static class PersonContactData
         CityNameRus = contact.CityNameRus, Address = contact.Address,
         CountryPhoneCode = contact.CountryPhoneCode, CityPhoneCode = contact.CityPhoneCode,
         PhoneNumber = contact.PhoneNumber, PhoneNumberAdd = contact.PhoneNumberAdd,
-        OtherContact = contact.OtherContact, Comment = contact.Comment
+        OtherContact = contact.OtherContact, Comment = contact.Comment, OwnerType = contact.OwnerPersonType
     };
 
     private sealed record ContactParameters
@@ -110,7 +112,9 @@ public static class PersonContactData
         public string? Comment { get; init; }
         public int ContextPersonId { get; init; }
         public DateTime? OriginalChangedAt { get; init; }
+        public int? OriginalChangedBy { get; init; }
         public int CurrentEmployeeId { get; init; }
+        public int OwnerType { get; init; }
         public byte ViewKind { get; init; }
     }
 }

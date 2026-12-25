@@ -3,7 +3,7 @@ using Clayzor.Lib.Entities.Inventory;
 namespace Clayzor.Lib.Entities.Persons;
 
 /// <summary>Фактические права на лицо без сведений из закрытых разделов.</summary>
-public sealed record PersonAccessSnapshot(int PersonId, PersonAccessLevel Level, bool Verified);
+public sealed record PersonAccessSnapshot(int PersonId, PersonAccessLevel Level, bool Verified, int PersonType = 0);
 
 /// <summary>Снимок сотрудника и лица, связанный с поколением чтения.</summary>
 public sealed record PersonAccessContext(Employee? CurrentUser, PersonAccessSnapshot Snapshot, long Generation);

@@ -70,9 +70,10 @@ public static class NaturalPersonData
 
     /// <summary>Удаляет версию одной атомарной командой; нулевое число строк означает отказ или конкурентное изменение.</summary>
     public static async Task<PersonSaveOperationResult> DeleteAsync(DbManager persons, DbManager users,
-        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default)
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default,
+        bool allowHistoricalWrites = false)
     {
-        if (cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        if (!allowHistoricalWrites || cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var affected = await persons.RunDbAsync(SQLQueries.BATCH_NaturalCardDelete, new { cardId, personId },

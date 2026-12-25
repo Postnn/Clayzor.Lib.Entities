@@ -45,7 +45,14 @@ public static class PersonPhoneData
             else if (raw.TrimStart().StartsWith("00", StringComparison.Ordinal)) number = number[2..];
         }
         if (number.Length == 0) return input with { Number = "", Direction = "" };
-        if (countryEmpty && !cityEmpty) return input with { Number = number };
+        if (countryEmpty && !cityEmpty)
+        {
+            var existingCity = new string(input.CityCode.Where(char.IsDigit).ToArray());
+            var localNumber = new string(input.Number.Where(char.IsDigit).ToArray());
+            if (existingCity.Length > 0 && localNumber.StartsWith(existingCity, StringComparison.Ordinal))
+                localNumber = localNumber[existingCity.Length..];
+            return input with { Number = localNumber };
+        }
         var area = (await db.QueryRequiredAsync<PersonPhoneArea>(SQLQueries.SELECT_PersonPhoneArea,
             new { Phone = number }, cancellationToken)).FirstOrDefault();
         if (area is null) return input with { Number = number };

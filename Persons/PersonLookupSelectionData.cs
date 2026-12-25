@@ -74,11 +74,12 @@ public static class PersonLookupSelectionData
 
     /// <summary>Возвращает контакт только при совпадении владельца, типа и доступа.</summary>
     public static async Task<PersonContactLookup?> GetContactByIdAsync(DbManager db, int personId,
-        IReadOnlyList<int> typeIds, int id, CancellationToken cancellationToken = default)
+        IReadOnlyList<int> typeIds, int id, int ownerType = 0, CancellationToken cancellationToken = default)
     {
         if (personId <= 0 || id <= 0) return null;
         return (await db.QueryRequiredAsync<PersonContactLookup>(SQLQueries.SELECT_PersonContactLookupById,
-            new { Id = id, PersonId = personId, TypeIdsXml = IdsXml(typeIds) }, cancellationToken)).SingleOrDefault();
+            new { Id = id, PersonId = personId, TypeIdsXml = IdsXml(typeIds), OwnerType = ownerType },
+            cancellationToken)).SingleOrDefault();
     }
 
     /// <summary>Формирует безопасный XML-набор числовых ID для SQL Server 2008 R2.</summary>

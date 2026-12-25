@@ -49,6 +49,8 @@ public sealed record PersonContact
     public int OwnerPersonId { get; set; }
     /// <summary>Уровень доступа к владельцу.</summary>
     public int AccessLevel { get; set; }
+    /// <summary>Фактический тип владельца: 1 — ЮЛ, 2 — ФЛ.</summary>
+    public int OwnerPersonType { get; set; }
 }
 
 /// <summary>Тип контакта из пересечения фильтров ID и категории.</summary>

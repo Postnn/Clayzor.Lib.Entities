@@ -1,7 +1,8 @@
 namespace Clayzor.Lib.Entities.Persons;
 
 /// <summary>Подтверждённый ответ поиска банка; HasSwift отличает отсутствие поля от пустого SWIFT.</summary>
-public sealed record JuridicalBankSelection(string? Bik, string? CorrespondentAccount, string? Swift, bool HasSwift);
+public sealed record JuridicalBankSelection(string? Bik, string? CorrespondentAccount, string? Swift, bool HasSwift,
+    bool HasBik = true, bool HasCorrespondentAccount = true);
 
 /// <summary>Поколение поиска банка, привязанное к режиму и территории.</summary>
 public sealed record JuridicalBankSearchRequest(long Version, bool BankMode, int? TerritoryId);
@@ -10,27 +11,32 @@ public sealed record JuridicalBankSearchRequest(long Version, bool BankMode, int
 public sealed class JuridicalBankSession
 {
     private long _version;
+    private bool _clearOnSave;
 
     /// <summary>Определяет банк по БИК или SWIFT.</summary>
     public static bool IsBank(JuridicalCardForSave card) =>
         !string.IsNullOrWhiteSpace(card.БИК) || !string.IsNullOrWhiteSpace(card.SWIFT);
 
-    /// <summary>Меняет режим; четыре поля очищаются только при явном подтверждении отключения банка.</summary>
+    /// <summary>Меняет режим; подтверждённая очистка откладывается до формирования копии команды.</summary>
     public void SetMode(JuridicalCardForSave card, bool bankMode, bool clearConfirmed)
     {
         _version++;
-        if (bankMode || !clearConfirmed) return;
-        card.БИК = "";
-        card.SWIFT = "";
-        card.КорСчет = "";
-        card.БИКРКЦ = "";
+        _clearOnSave = !bankMode && clearConfirmed;
+    }
+
+    /// <summary>Создаёт команду с очисткой четырёх полей только после явного подтверждения.</summary>
+    public JuridicalCardForSave ForSave(JuridicalCardForSave card)
+    {
+        var copy = JuridicalPersonRules.ForSave(card, false);
+        if (_clearOnSave) copy.БИК = copy.SWIFT = copy.КорСчет = copy.БИКРКЦ = "";
+        return copy;
     }
 
     /// <summary>Инвалидирует ответы после смены территории.</summary>
     public void ChangeTerritory() => _version++;
 
     /// <summary>Начинает поиск для текущего режима и территории.</summary>
-    public JuridicalBankSearchRequest Begin(bool bankMode, int? territoryId) => new(_version, bankMode, territoryId);
+    public JuridicalBankSearchRequest Begin(bool bankMode, int? territoryId) => new(++_version, bankMode, territoryId);
 
     /// <summary>Применяет только актуальный ответ; БИК и счёт принимаются из поиска, отсутствующий SWIFT сохраняется.</summary>
     public bool Apply(JuridicalCardForSave card, JuridicalBankSearchRequest request, bool bankMode,
@@ -38,8 +44,8 @@ public sealed class JuridicalBankSession
     {
         if (request.Version != _version || request.BankMode != bankMode || request.TerritoryId != territoryId || !bankMode)
             return false;
-        card.БИК = selection.Bik ?? "";
-        card.КорСчет = selection.CorrespondentAccount ?? "";
+        if (selection.HasBik) card.БИК = selection.Bik ?? "";
+        if (selection.HasCorrespondentAccount) card.КорСчет = selection.CorrespondentAccount ?? "";
         if (selection.HasSwift) card.SWIFT = selection.Swift ?? "";
         return true;
     }

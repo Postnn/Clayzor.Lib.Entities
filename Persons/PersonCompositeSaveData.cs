@@ -25,8 +25,12 @@ public static class PersonCompositeSaveData
 {
     /// <summary>Выполняет один цикл без автоматического повтора и без SELECT для доказательства исхода.</summary>
     public static async Task<PersonSaveOperationResult> SaveAsync(DbManager persons, DbManager users,
-        string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken = default)
+        string? windowsPrincipal, PersonCompositeSaveRequest request, CancellationToken cancellationToken = default,
+        bool allowHistoricalWrites = false)
     {
+        if (!allowHistoricalWrites && request.Card is IndividualCardForSave &&
+            (request.UpdatePersonFirst || request.Card.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку))
+            return new(PersonSaveStatus.Denied, 0, [], "Card");
         if (!ValidRequest(request)) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
@@ -46,7 +50,8 @@ public static class PersonCompositeSaveData
                         if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person, ref rollbackAttempted);
                     }
                     var card = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
-                        request.Card, currentUser, request.Confirmation, request.RequisitesOperation, cancellationToken);
+                        request.Card, currentUser, request.Confirmation, request.RequisitesOperation, cancellationToken,
+                        allowHistoricalWrites: allowHistoricalWrites);
                     if (card.Status != PersonSaveStatus.Saved) return Rollback(transaction, card, ref rollbackAttempted);
                     personId = card.NewId;
 

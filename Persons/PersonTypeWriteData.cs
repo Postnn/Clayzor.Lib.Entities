@@ -69,7 +69,7 @@ public static class PersonTypeWriteData
             SQLQueries.SELECT_PersonTypeWriteCurrent, new { request.PersonId }, transaction,
             cancellationToken: cancellationToken))).ToArray();
         var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(
-            SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = request.PersonId }, transaction,
+            SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = request.PersonId, CardId = 0 }, transaction,
             cancellationToken: cancellationToken))).SingleOrDefault();
         if (access is null || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
                 request.MinLevelChecked, request.MinLevelNotChecked)) return PersonTypeSaveStatus.Denied;

@@ -10,11 +10,11 @@ public static class PersonAccessData
         DbManager db, int personId, CancellationToken cancellationToken = default)
     {
         var row = (await db.QueryRequiredAsync<PersonAccessRow>(SQLQueries.SELECT_PersonAccessSnapshot,
-            new { PersonId = personId }, cancellationToken)).SingleOrDefault();
+            new { PersonId = personId, CardId = 0 }, cancellationToken)).SingleOrDefault();
         if (row is null) return null;
         if (row.AccessLevel is < 0 or > 4)
             throw new InvalidOperationException($"Неизвестный уровень доступа к лицу: {row.AccessLevel}.");
-        return new(row.PersonId, (PersonAccessLevel)row.AccessLevel, row.Verified);
+        return new(row.PersonId, (PersonAccessLevel)row.AccessLevel, row.Verified, row.PersonType);
     }
 
     private sealed class PersonAccessRow
@@ -22,6 +22,7 @@ public static class PersonAccessData
         public int PersonId { get; set; }
         public int AccessLevel { get; set; }
         public bool Verified { get; set; }
+        public int PersonType { get; set; }
     }
 
     /// <summary>Возвращает актуальный уровень доступа к лицу через DS_person.</summary>
