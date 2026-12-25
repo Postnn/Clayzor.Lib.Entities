@@ -5,6 +5,10 @@ public sealed record StorePosition(int Id,int Position,string Name)
 {
     /// <summary>Материализация из представления отчётов.</summary>
     public StorePosition():this(0,0,""){}
+    /// <summary>Код доступного распорядителя для перехода в досье.</summary>
+    public int? ManagerId {get;init;}
+    /// <summary>Код доступного хранителя для перехода в досье.</summary>
+    public int? KeeperId {get;init;}
     /// <summary>Распорядитель.</summary>
     public string? Manager {get;init;}
     /// <summary>Хранитель.</summary>

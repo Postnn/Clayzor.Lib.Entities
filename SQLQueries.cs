@@ -108,10 +108,15 @@ public static class SQLQueries
         ORDER BY t.ТипОтчётаПоСкладам
         """;
     internal const string StorePlanRows="""
-        SELECT m.КодСклада Id,m.Порядок Position,m.Склад Name,m.Распорядитель Manager,
-          m.Хранитель Keeper,m.Ресурс Resource,t.ТипСклада Kind,s.От [Start],DATEADD(day,-1,s.До) [End]
+        SELECT m.КодСклада Id,m.Порядок Position,m.Склад Name,
+          owner.КодЛица ManagerId,owner.Кличка Manager,keeper.КодЛица KeeperId,keeper.Кличка Keeper,
+          m.Ресурс Resource,t.ТипСклада Kind,s.От [Start],DATEADD(day,-1,s.До) [End]
         FROM dbo.vwОтчётыПоСкладам m JOIN dbo.vwСклады s ON s.КодСклада=m.КодСклада
         JOIN dbo.ТипыСкладов t ON t.КодТипаСклада=s.КодТипаСклада
+        LEFT JOIN dbo.vwЛица keeper ON keeper.КодЛица=s.КодХранителя
+          AND dbo.fn_Лица_УровеньДоступа(keeper.КодЛица)>0
+        LEFT JOIN dbo.vwЛица owner ON owner.КодЛица=s.КодРаспорядителя
+          AND dbo.fn_Лица_УровеньДоступа(owner.КодЛица)>0
         WHERE m.КодТипаОтчётаПоСкладам=@Report ORDER BY m.Порядок,m.КодСклада
         """;
     internal const string StorePlanMove="""
