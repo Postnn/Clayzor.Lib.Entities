@@ -8,6 +8,17 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // DS_person. Общая видимость для четырёх операций. Только первые две подписи ограничены varchar(100).
+    internal const string StoreSoapRead="""
+        SELECT s.КодХранителя StoreKeeper,s.КодРаспорядителя StoreManager,
+               s.КодТипаСклада StoreType,s.КодРесурса StoreResource,
+               CONVERT(varchar(100),s.IBAN+CASE WHEN LEN(s.IBAN)>0 AND LEN(s.Склад)>0 THEN '/' ELSE '' END+s.Склад) Caption,
+               CONVERT(varchar(100),k.Кличка) KeeperCaption,
+               k.КодЛица VisibleKeeper,k.Кличка KeeperName,s.Склад StoreName
+        FROM dbo.vwСклады s LEFT JOIN dbo.vwЛица k ON k.КодЛица=s.КодХранителя
+        WHERE s.КодСклада=@Id
+        """;
+
     // DS_person. Сервис V4 ищет упорядоченные слова в одной строке, включая кличку хранителя.
     internal const string StoreSoapSearch="""
         DECLARE @pattern nvarchar(max);
