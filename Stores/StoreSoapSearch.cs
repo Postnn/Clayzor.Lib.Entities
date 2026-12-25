@@ -21,13 +21,14 @@ public static class StoreSoapSearch
         return id;
     }
 
-    private static DynamicParameters Parameters(string? text,string? parameters,out bool dated)
+    private static DynamicParameters Parameters(string? text,string? parameters,TimeProvider clock,out bool? active)
     {
         if(text?.Length>4000 || parameters?.Length>4096) throw new FormatException("Слишком длинное условие.");
         var scalar=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         HashSet<int>? types=null;
         var excluded=new HashSet<int>();
-        DateOnly? day=null;
+        DateOnly? today=null,day=null;
+        active=null;
         if(!string.IsNullOrEmpty(parameters))
         foreach(var part in parameters.Split('&'))
         {
@@ -49,11 +50,19 @@ public static class StoreSoapSearch
                     excluded.Add(Code(pair[1]));
                     break;
                 case "storeactual":
-                    if(pair[1] is "1" or "0") throw new NotSupportedException("Сокращения storeactual не определены.");
-                    if(pair[1].Length!=8 || !DateOnly.TryParseExact(pair[1],"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var date))
+                    DateOnly date;
+                    if(pair[1] is "1" or "0")
+                    {
+                        today??=DateOnly.FromDateTime(clock.GetLocalNow().Date);
+                        date=today.Value;
+                    }
+                    else if(pair[1].Length!=8 || !DateOnly.TryParseExact(pair[1],"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.None,out date))
                         throw new FormatException("Неверная дата storeactual.");
-                    if(day.HasValue && day.Value!=date) throw new FormatException("Противоречивые даты storeactual.");
+                    var required=pair[1]!="0";
+                    if(day.HasValue && (day.Value!=date || active!=required))
+                        throw new FormatException("Противоречивые условия storeactual.");
                     day=date;
+                    active=required;
                     break;
                 default: throw new FormatException("Неизвестный параметр поиска.");
             }
@@ -62,18 +71,22 @@ public static class StoreSoapSearch
         int? Get(string name)=>scalar.TryGetValue(name,out var id)?id:null;
         var args=new DynamicParameters(new{SearchText=text,Keeper=Get("storekeeper"),Manager=Get("storemanager"),Resource=Get("storeresource"),
             AllTypes=types==null,Types=types?.ToArray()??Array.Empty<int>(),Excluded=excluded.ToArray()});
-        dated=day.HasValue;
         if(day is {} value) args.Add("D",value.ToDateTime(TimeOnly.MinValue),DbType.Date);
         return args;
     }
 
     /// <summary>Коды совпадений текущего сотрудника. Наружу передаётся только количество.</summary>
-    public static async Task<int[]> FindAsync(DbManager persons,Employee actor,string? searchText,string? searchParams,CancellationToken token)
+    public static Task<int[]> FindAsync(DbManager persons,Employee actor,string? searchText,string? searchParams,CancellationToken token)=>
+        FindAsync(persons,actor,searchText,searchParams,TimeProvider.System,token);
+
+    /// <summary>Определяет локальный день один раз на запрос с сокращениями 1 или 0.</summary>
+    public static async Task<int[]> FindAsync(DbManager persons,Employee actor,string? searchText,string? searchParams,
+        TimeProvider clock,CancellationToken token)
     {
         if(actor.Id<=0) throw new UnauthorizedAccessException();
         token.ThrowIfCancellationRequested();
-        var args=Parameters(searchText,searchParams,out var dated);
-        var rows=await persons.QueryRequiredAsync<Match>(SQLQueries.StoreSoapSearch(dated),args,token);
+        var args=Parameters(searchText,searchParams,clock,out var active);
+        var rows=await persons.QueryRequiredAsync<Match>(SQLQueries.StoreSoapSearch(active),args,token);
         token.ThrowIfCancellationRequested();
         return rows.Select(x=>x.Id).ToArray();
     }
