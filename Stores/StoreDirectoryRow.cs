@@ -47,6 +47,9 @@ public sealed class StoreDirectoryRow
     /// <summary>Количество строк до разбиения на страницы.</summary>
     public int Total { get; init; }
 
+    /// <summary>Код договора склада.</summary>
+    public int? AgreementId { get; init; }
+
     /// <summary>Читает страницу по фрагменту текста или точному коду через представление с ограничением доступа.</summary>
     public static Task<StoreDirectoryRow[]> ReadAsync(DbManager persons, Employee actor, string text,
         int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token) =>
@@ -68,6 +71,19 @@ public sealed class StoreDirectoryRow
         int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter filter,
         StoreQueryCatalog? catalog) =>
         ReadCoreAsync(persons,actor,"",page,size,excluded,kind,types,token,filter,catalog,true);
+
+    /// <summary>Источник для штатной фильтрации и группировки по всему набору видимых складов.</summary>
+    public static async Task<string> GridSourceAsync(Employee actor, int[] excluded, int? kind, int[] types,
+        CancellationToken token, StoreFilter filter, StoreQueryCatalog? catalog, Dapper.DynamicParameters args)
+    {
+        if (actor.Id <= 0) throw new UnauthorizedAccessException("Не определён сотрудник.");
+        args.AddDynamicParams(new { Excluded = excluded, Kind = kind, VirtualResource = StoreLookup.VirtualResource(kind),
+            Types = types, FilterTypes = types.Length > 0 });
+        StoreQueryPredicate[] predicates = [];
+        if (filter.Query is {} ids)
+            predicates = await (catalog ?? throw StoreQueryCatalog.Unavailable()).ResolveAsync(actor,ids,token);
+        return SQLQueries.StorePageSql(filter,args,false,predicates,true,true);
+    }
 
     private static async Task<StoreDirectoryRow[]> ReadCoreAsync(DbManager persons, Employee actor,string text,
         int page, int size, int[] excluded, int? kind, int[] types, CancellationToken token, StoreFilter? filter,

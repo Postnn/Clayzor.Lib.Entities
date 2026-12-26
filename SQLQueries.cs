@@ -251,21 +251,16 @@ public static class SQLQueries
 
     /// <summary>DS_person. Имена столбцов заданы здесь, значения передаются через Dapper.</summary>
     internal static string StorePageSql(Stores.StoreFilter f, DynamicParameters args, bool legacy,
-        Stores.StoreQueryPredicate[] additional, bool captions)
+        Stores.StoreQueryPredicate[] additional, bool captions, bool grid = false)
     {
         if (f.Query != null && additional.Length==0) throw Stores.StoreQueryCatalog.Unavailable();
         var clauses = new List<string>();
         foreach (var predicate in additional)
-            clauses.Add(predicate switch
-            {
-                Stores.StoreQueryPredicate.HasIban => "s.IBAN IS NOT NULL AND s.IBAN<>''",
-                Stores.StoreQueryPredicate.HasStorage => "s.КодМестаХранения IS NOT NULL",
-                _ => throw Stores.StoreQueryCatalog.Unavailable()
-            });
+            clauses.Add(StoreCondition(predicate, false));
         var count = 0;
         string Parameter(object value, string? name = null)
         {
-            name ??= "p" + count++;
+            name ??= (grid ? "baseP" : "p") + count++;
             args.Add(name,value);
             return "@" + name;
         }
@@ -380,12 +375,48 @@ public static class SQLQueries
         }));
         if (sort == "") sort = "Склад";
         if (!sort.Contains("КодСклада")) sort += ", КодСклада";
+        if (grid)
+            return StoreGridSource.Replace("/*filters*/",string.Concat(clauses.Select(x => " AND (" + x + ")")))
+                .Replace("/*references*/", StoreReferences).Replace("/*captions*/", StoreCaptions);
         return SELECT_StoreDirectoryPage.Replace("/*sort*/",sort)
-            .Replace("/*references*/",captions ? StoreReferences : "")
-            .Replace("/*captions*/",captions ? StoreCaptions : "")
+            .Replace("/*references*/",captions ? StoreReferences + " КодДоговора AS AgreementId, " : "")
+            .Replace("/*captions*/",captions ? StoreCaptions + " AgreementId, " : "")
             .Replace("/*filters*/",
             string.Concat(clauses.Select(x => " AND (" + x + ")")));
     }
+    internal static string StoreCondition(Stores.StoreQueryPredicate predicate, bool grid) => predicate switch
+    {
+        Stores.StoreQueryPredicate.HasIban => grid ? "Iban IS NOT NULL AND Iban<>''" : "s.IBAN IS NOT NULL AND s.IBAN<>''",
+        Stores.StoreQueryPredicate.HasStorage => grid ? "StorageId IS NOT NULL" : "s.КодМестаХранения IS NOT NULL",
+        _ => throw Stores.StoreQueryCatalog.Unavailable()
+    };
+
+    /// <summary>Страница уже отфильтрованных строк. Фрагменты формирует серверный построитель ClayGrid.</summary>
+    public static string StoreGridPage(string source, string? where, string order) => $"""
+        WITH Stores AS (
+            SELECT q.*, COUNT(*) OVER() AS Total, ROW_NUMBER() OVER(ORDER BY {order}) AS Position
+            FROM ({source}) q
+            {(where == null ? "" : "WHERE " + where)}
+        )
+        SELECT * FROM Stores WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
+        """;
+
+    private const string StoreGridSource = """
+        SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, /*captions*/ AgreementId
+        FROM (
+            SELECT КодСклада AS Id, Склад AS Name, IBAN AS Iban, Филиал AS Branch,
+                   Примечание AS Note, От AS ValidFrom, DATEADD(day,-1,До) AS ValidThrough,
+                   /*references*/ КодДоговора AS AgreementId
+            FROM dbo.vwСклады s
+            WHERE КодСклада NOT IN @Excluded
+              AND (@FilterTypes=0 OR КодТипаСклада IN @Types)
+              AND (@Kind IS NULL OR (@Kind<0 AND КодТипаСклада=-1 AND КодСклада<0 AND КодРесурса=@VirtualResource)
+                   OR (@Kind IN (2,-2) AND КодТипаСклада>20)
+                   OR (@Kind NOT IN (2,-2) AND КодТипаСклада BETWEEN 1 AND 9))
+              /*filters*/
+        ) q
+        """;
+
     private const string StoreReferences = """
         КодТипаСклада AS TypeId, КодМестаХранения AS StorageId, КодРесурса AS ResourceId,
         КодХранителя AS KeeperId, КодРаспорядителя AS ManagerId, КодПодразделенияРаспорядителя AS ManagerDepartmentId,

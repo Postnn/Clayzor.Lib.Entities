@@ -79,6 +79,9 @@ public static class StoreLookup
 
     private sealed record KeeperFilter : PersonSimpleLookupFilter;
 
+    /// <summary>Полный справочник типов склада без ограничения числа совпадений.</summary>
+    public const int AllTypes = int.MaxValue;
+
     /// <summary>Читает ограниченный список. При указании кода заново проверяет доступность строки.</summary>
     public static async Task<StoreOption[]> ReadAsync(DbManager persons, DbManager? documents, Employee actor,
         StoreScope scope, string text, int? id, int limit, CancellationToken token)
@@ -98,7 +101,7 @@ public static class StoreLookup
             || scope.NoDependency && (!dependent || scope.CardType.HasValue)
             || dependent && (ids.Length == 0) != scope.NoDependency)
             throw new FormatException("Не определено ограничение справочника.");
-        if (limit is <1 or >501 || scope.Ids.Length > 500 || selected.Length > 500 || ids.Any(x => x <= 0)
+        if ((limit is <1 or >501 && !(scope.Catalog==StoreCatalog.Type && limit==AllTypes)) || scope.Ids.Length > 500 || selected.Length > 500 || ids.Any(x => x <= 0)
             || scope.GroupId is not (null or -2 or -1 or 1 or 2) || scope.Manager <= 0 || scope.Resource <= 0
             || scope.Catalog != StoreCatalog.Store && (scope.Manager != null || scope.Resource != null || scope.Day != null)
             || scope.GroupId != null && scope.Catalog is not (StoreCatalog.Store or StoreCatalog.Type)

@@ -79,6 +79,15 @@ public static class StoreWrite
     /// <summary>Нет панели — нет изменений участия. Проверяем каждую изменяемую связь по свежим правам.</summary>
     public static Task<StoreCard> SaveAsync(DbManager db,IStoreWriteAccess access,Employee actor,StoreCard original,
         StoreCard value,StoreReport[] visible,int[]? selected,CancellationToken token)
+        => SaveCoreAsync(db,access ?? throw new ArgumentNullException(nameof(access)),null,actor,original,value,visible,selected,token);
+
+    /// <summary>Карточка Stores. Право на запись определяет процедура в сеансе текущего сотрудника.</summary>
+    public static Task<StoreCard> SaveCardAsync(DbManager db,Employee actor,StoreCard original,StoreCard value,
+        int? resourceRoot,StoreReport[] visible,int[]? selected,CancellationToken token)
+        => SaveCoreAsync(db,null,resourceRoot,actor,original,value,visible,selected,token);
+
+    private static Task<StoreCard> SaveCoreAsync(DbManager db,IStoreWriteAccess? access,int? resourceRoot,Employee actor,
+        StoreCard original,StoreCard value,StoreReport[] visible,int[]? selected,CancellationToken token)
     {
         if(actor.Id<=0 || original.Id!=value.Id || value.Id<0) throw new UnauthorizedAccessException();
         var before=visible.ToDictionary(x=>x.Id,x=>x.Included);
@@ -88,7 +97,7 @@ public static class StoreWrite
         return Atomic(db,async (connection,tx)=>
         {
             CommandDefinition Cmd(string sql,object args)=>new(sql,args,tx,cancellationToken:token);
-            var root=await access.ValidateCardAsync(tx,actor,value,token);
+            var root=access==null ? resourceRoot : await access.ValidateCardAsync(tx,actor,value,token);
             var card=StoreRules.Prepare(value,root);
             // Исторические реквизиты нельзя получить от клиента. Снимок сверяется с БД до SP.
             if(original.Id>0 && original.Type==card.Type)
@@ -99,7 +108,7 @@ public static class StoreWrite
                     card=card with{Storage=original.Storage,Department=original.Department};
             }
             var allowed=await connection.QuerySingleOrDefaultAsync<StoreOption>(Cmd(SQLQueries.StoreReferencesAllowed,card));
-            if(root<=0 || allowed?.Root!=root) throw new UnauthorizedAccessException("Недоступны связанные данные склада.");
+            if(root is not >0 || allowed?.Root!=root) throw new UnauthorizedAccessException("Недоступны связанные данные склада.");
             async Task<StoreCard?> Read(int id)=>(await connection.QuerySingleOrDefaultAsync<StoreCard>(
                 Cmd(SQLQueries.StoreCardRead,new{Id=id})))?.Decode();
             if(original.Id!=0 && await Read(original.Id)!=original)

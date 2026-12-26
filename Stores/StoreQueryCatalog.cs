@@ -52,6 +52,13 @@ public sealed class StoreQueryCatalog(DbManager users, IEnumerable<StoreQueryRul
         return ids.Select(id=>_rules[id].Predicate).Distinct().ToArray();
     }
 
+    /// <summary>Перепроверяет доступ к каждому листу перед построением запроса грида.</summary>
+    public async Task<IReadOnlyDictionary<int,string>> ResolveGridAsync(Employee actor,int[] ids,CancellationToken token)
+    {
+        await ResolveAsync(actor,ids,token);
+        return ids.Distinct().ToDictionary(id=>id,id=>SQLQueries.StoreCondition(_rules[id].Predicate, true));
+    }
+
     private async Task<StoreQueryChoice[]> ReadAsync(Employee actor,int[] ids,CancellationToken token)
     {
         const string kind="Склады";
