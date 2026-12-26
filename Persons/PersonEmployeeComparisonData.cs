@@ -26,13 +26,14 @@ public static class PersonEmployeeComparisonData
             (await persons.QueryRequiredAsync<PersonWorkplace>(SQLQueries.SELECT_PersonOrganizationNames,
                 new { IdsXml = PersonLookupSelectionData.IdsXml(employeePositions.Select(position => position.OrganizationId)) },
                 cancellationToken)).ToDictionary(row => row.OrganizationId, row => row.Organization);
-        employeePositions = employeePositions.Select(position => position with
+        employeePositions = employeePositions.Where(position => organizationNames.ContainsKey(position.OrganizationId)).Select(position => position with
         {
-            Organization = organizationNames.GetValueOrDefault(position.OrganizationId, $"#{position.OrganizationId}")
+            Organization = organizationNames[position.OrganizationId]
         }).ToArray();
         var personPositions = (await persons.QueryRequiredAsync<PersonWorkplace>(SQLQueries.SELECT_PersonCurrentPositions,
             new { PersonId = personId }, cancellationToken)).ToArray();
         var nickname = await PersonInfoData.ReadNameAsync(persons, personId, cancellationToken);
+        if (nickname is null) return new(PersonComparisonReadStatus.AccessDenied, null);
         return new(PersonComparisonReadStatus.Ready,
             new PersonEmployeeSnapshot(nickname, card, employee, employeePositions, personPositions));
     }

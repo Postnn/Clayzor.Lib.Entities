@@ -145,6 +145,7 @@ public static class PersonLinkData
             current.Description == values.Description && current.Parameter == values.Parameter &&
             current.TypeId == request.TypeId && current.ParentId == request.ParentId && current.ChildId == request.ChildId)
             return new(PersonLinkWriteStatus.NoChanges, request.Id);
+        cancellationToken.ThrowIfCancellationRequested();
         await ExecuteAsync(connection, transaction, request.Id == 0 ? 0 : 1, request.Id, values, cancellationToken);
         var linkId = request.Id;
         if (linkId == 0)
@@ -182,6 +183,7 @@ public static class PersonLinkData
                     Rollback(transaction, "HasContacts", new InvalidOperationException("Удаление запрещено из-за контактов."), ref rollbackAttempted);
                     return new(PersonLinkWriteStatus.HasContacts, request.Id);
                 }
+                cancellationToken.ThrowIfCancellationRequested();
                 await ExecuteAsync(connection, transaction, 2, request.Id,
                     StorageValues(current), cancellationToken);
                 Commit(transaction, ref rollbackAttempted);
@@ -225,7 +227,8 @@ public static class PersonLinkData
 
     private static bool ValidInput(PersonLinkWriteRequest request)
     {
-        if (request.ParentId <= 0 || request.ChildId <= 0 || !Enum.IsDefined(request.TypeId) ||
+        if (request.To?.Date == DateTime.MaxValue.Date ||
+            request.ParentId <= 0 || request.ChildId <= 0 || !Enum.IsDefined(request.TypeId) ||
             request.Description?.Length > 300 || request.From.HasValue && request.To.HasValue &&
             request.From.Value.Date >= request.To.Value.Date || request.Parameter is < 0 or > 2 ||
             request.TypeId != ТипыСвязейЛиц.Место_работы_Работник && request.Parameter != 0 ||
