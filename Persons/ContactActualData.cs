@@ -44,7 +44,7 @@ public static class ContactActualData
             try
             {
                 var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(
-                    SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = personId }, transaction,
+                    SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = personId, CardId = 0 }, transaction,
                     cancellationToken: cancellationToken))).SingleOrDefault();
                 if (access is null || access.AccessLevel <= 0)
                 {

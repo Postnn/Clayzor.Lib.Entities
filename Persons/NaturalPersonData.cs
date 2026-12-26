@@ -1,4 +1,6 @@
 using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Inventory;
+using Dapper;
 
 namespace Clayzor.Lib.Entities.Persons;
 
@@ -8,6 +10,9 @@ public sealed record NaturalPersonReadResult(IndividualCardForSave Card, bool Ed
 {
     /// <summary>Создание нового лица.</summary>
     public bool Creating => Card.КодЛица == 0;
+
+    /// <summary>Число версий выбранного лица при чтении существующей карточки.</summary>
+    public int CardCount { get; init; }
 }
 
 /// <summary>Читает Natural по id карточки либо personID/idClient и проверяет псевдоним.</summary>
@@ -45,7 +50,7 @@ public static class NaturalPersonData
             person.Card.КодЖД = card.RwId;
             person.Card.АдресЮридический = card.AddressLegal;
             person.Card.АдресЮридическийЛат = card.AddressLegalLat;
-            return person with { EditCard = true };
+            return person with { EditCard = true, CardCount = card.CardCount };
         }
         if (personId is > 0)
         {
@@ -61,6 +66,33 @@ public static class NaturalPersonData
         }
         if (cardId != 0 || personId.HasValue) return null;
         return new(new IndividualCardForSave { WhatDo = SaveAction.СоздатьЛицо }, false, [], [], null, null, 0);
+    }
+
+    /// <summary>Удаляет версию одной атомарной командой; нулевое число строк означает отказ или конкурентное изменение.</summary>
+    public static Task<PersonSaveOperationResult> DeleteAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default) =>
+        DeleteCoreAsync(persons, users, windowsPrincipal, cardId, personId, cancellationToken,
+            PersonHistoricalWriteGate.IsAllowed(persons));
+
+    internal static Task<PersonSaveOperationResult> DeleteIsolatedAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken = default,
+        bool allowHistoricalWrites = false) =>
+        DeleteCoreAsync(persons, users, windowsPrincipal, cardId, personId, cancellationToken,
+            allowHistoricalWrites && PersonHistoricalWriteGate.IsAllowed(persons));
+
+    private static async Task<PersonSaveOperationResult> DeleteCoreAsync(DbManager persons, DbManager users,
+        string? windowsPrincipal, int cardId, int personId, CancellationToken cancellationToken,
+        bool allowHistoricalWrites)
+    {
+        if (!allowHistoricalWrites || cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
+        if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        var affected = await persons.RunDbAsync(SQLQueries.BATCH_NaturalCardDelete, new { cardId, personId },
+            connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_NaturalCard,
+                new { CardId = cardId, PersonId = personId }, cancellationToken: cancellationToken)));
+        return affected == 1
+            ? new(PersonSaveStatus.Saved, personId, [], "Deleted")
+            : new(PersonSaveStatus.Conflict, 0, [], "Card");
     }
 
     /// <summary>Проверяет другого владельца псевдонима без исключения пустого значения в запрос.</summary>
@@ -130,5 +162,6 @@ public static class NaturalPersonData
         public string? RwId { get; set; }
         public string? AddressLegal { get; set; }
         public string? AddressLegalLat { get; set; }
+        public int CardCount { get; set; }
     }
 }

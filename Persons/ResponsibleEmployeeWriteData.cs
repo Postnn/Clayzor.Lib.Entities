@@ -126,7 +126,7 @@ public static class ResponsibleEmployeeWriteData
         System.Data.Common.DbTransaction transaction, int personId, int minimum, CancellationToken token)
     {
         var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(SQLQueries.SELECT_PersonAccessSnapshot,
-            new { PersonId = personId }, transaction, cancellationToken: token))).SingleOrDefault();
+            new { PersonId = personId, CardId = 0 }, transaction, cancellationToken: token))).SingleOrDefault();
         return access is not null && access.AccessLevel >= minimum;
     }
 

@@ -47,12 +47,18 @@ public sealed record EmployeeReplacement
         return null;
     }
 
-    /// <summary>Для новой записи обязателен код сотрудника, для существующей — совпадение переданного владельца.</summary>
-    public static async Task<EmployeeReplacement?> ReadAsync(DbManager db, int id, int? employeeId, CancellationToken ct = default)
+    /// <summary>Для новой записи обязателен код сотрудника, для существующей — совпадение владельца и доступ SQL principal.</summary>
+    public static Task<EmployeeReplacement?> ReadAsync(DbManager db, int id, int? employeeId, CancellationToken ct = default) =>
+        ReadAsync(db, id, employeeId, null, null, ct);
+
+    /// <summary>Дополнительно сверяет подтверждённого сотрудника и Windows principal с доступом к замещаемому.</summary>
+    public static async Task<EmployeeReplacement?> ReadAsync(DbManager db, int id, int? employeeId,
+        int? actorId, string? login, CancellationToken ct = default)
     {
-        if (id < 0 || employeeId is <= 0 || id == 0 && employeeId == null) return null;
+        if (id < 0 || employeeId is <= 0 || id == 0 && employeeId == null ||
+            actorId is <= 0 || actorId.HasValue && string.IsNullOrWhiteSpace(login)) return null;
         return (await db.QueryRequiredAsync<EmployeeReplacement>(SQLQueries.SELECT_EmployeeReplacement,
-            new { Id = id, EmployeeId = employeeId }, ct)).SingleOrDefault();
+            new { Id = id, EmployeeId = employeeId, ActorId = actorId, Login = login }, ct)).SingleOrDefault();
     }
 
     /// <summary>Изменяет только запись текущего владельца после повторной проверки полномочий и версии.</summary>
