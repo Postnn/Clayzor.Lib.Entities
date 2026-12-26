@@ -6,6 +6,20 @@ namespace Clayzor.Lib.Entities.Inventory;
 /// <summary>Состояние назначения и занятости на момент подтверждения.</summary>
 public sealed class EmployeeWorkplace
 {
+    /// <summary>Назначенные места из уже проверенного снимка.</summary>
+    public IReadOnlyList<int> PlaceIds() => _state.Elements("Place").Select(x => (int?)x.Element("Id"))
+        .OfType<int>().Where(id => id > 0).Distinct().ToArray();
+
+    /// <summary>Выбор расположений для входа из Persons по договору WorkPlace=1.</summary>
+    public static async Task<LocationLookup[]> FindComputersAsync(DbManager db, int? id, string? search, int take,
+        CancellationToken token) =>
+        (await db.QueryRequiredAsync<LocationLookup>(SQLQueries.SELECT_PersonWorkplaceLocations,
+            new { Id = id, Search = search ?? "", Take = take }, token)).ToArray();
+
+    /// <summary>Применяет ограничения выбора до повторной проверки того же XML в транзакции.</summary>
+    public Task<bool> SaveComputerAsync(DbManager db, string? login, int actorId, bool confirmed) =>
+        _target.HasValue && !Computer ? Task.FromResult(false) : SaveCoreAsync(db, login, actorId, confirmed, true);
+
     private readonly XElement _state;
     private readonly string _xml;
     private readonly int _employee;
@@ -75,12 +89,15 @@ public sealed class EmployeeWorkplace
     }
 
     /// <summary>Проверяет текущего сотрудника, роли 31/43/32 и область компании.</summary>
-    public static async Task<bool> HasAccessAsync(DbManager db, int employee, int actorId, string? login,
-        CancellationToken cancellationToken = default)
+    public static Task<bool> HasAccessAsync(DbManager db, int employee, int actorId, string? login,
+        CancellationToken cancellationToken = default) => CheckAccessAsync(db, employee, actorId, login, false, cancellationToken);
+
+    private static async Task<bool> CheckAccessAsync(DbManager db, int employee, int actorId, string? login,
+        bool fromPersons, CancellationToken cancellationToken)
     {
         if (employee <= 0 || actorId <= 0 || string.IsNullOrWhiteSpace(login)) return false;
         return (await db.QueryRequiredAsync<int>(SQLQueries.SELECT_WorkplaceAccess,
-            new { EmployeeId = employee, ActorId = actorId, Login = login }, cancellationToken)).FirstOrDefault() == 1;
+            new { EmployeeId = employee, ActorId = actorId, Login = login, FromPersons = fromPersons }, cancellationToken)).FirstOrDefault() == 1;
     }
 
     /// <summary>Читает состояние только после проверки права; отказ не подменяется пустым местом.</summary>
@@ -89,15 +106,24 @@ public sealed class EmployeeWorkplace
         await HasAccessAsync(db, employee, actorId, login, cancellationToken)
             ? await ReadAsync(db, employee, source, target) : null;
 
+    /// <summary>Читает данные для входа из Persons с проверкой состояния сотрудника и группы.</summary>
+    public static async Task<EmployeeWorkplace?> ReadForPersonAsync(DbManager db, string? login, int actorId,
+        int employee, int? source, int? target, CancellationToken cancellationToken = default) =>
+        await CheckAccessAsync(db, employee, actorId, login, true, cancellationToken)
+            ? await ReadAsync(db, employee, source, target) : null;
+
     /// <summary>Повторно сверяет состояние под блокировкой и меняет только исходную связь.</summary>
-    public async Task<bool> SaveAsync(DbManager db, string? login, int actorId, bool confirmed)
+    public Task<bool> SaveAsync(DbManager db, string? login, int actorId, bool confirmed) =>
+        SaveCoreAsync(db, login, actorId, confirmed, false);
+
+    private async Task<bool> SaveCoreAsync(DbManager db, string? login, int actorId, bool confirmed, bool fromPersons)
     {
         var check = Check();
         if (check.Blocked || check.Unchanged || !confirmed && check.Message != null ||
-            !await HasAccessAsync(db, _employee, actorId, login)) return false;
+            !await CheckAccessAsync(db, _employee, actorId, login, fromPersons, default)) return false;
         return await db.ExecuteWriteScalarAsync<int>(SQLQueries.UPDATE_WorkplaceState, new
         {
-            EmployeeId = _employee, Source = _source, Target = _target, Expected = _xml, ActorId = actorId, Login = login
+            EmployeeId = _employee, Source = _source, Target = _target, Expected = _xml, ActorId = actorId, Login = login, FromPersons = fromPersons
         }) == 1;
     }
 }

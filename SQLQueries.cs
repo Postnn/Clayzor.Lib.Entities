@@ -1738,6 +1738,15 @@ public static class SQLQueries
         """;
 
     /// <summary>F05. Фильтр WorkPlace=-1 не ограничивает тип расположения.</summary>
+    internal const string SELECT_PersonWorkplaceLocations = """
+        SELECT TOP (@Take) КодРасположения, РасположениеPath1
+        FROM dbo.vwРасположения
+        WHERE РабочееМесто = 1 AND Закрыто = 0 AND (@Id IS NULL OR КодРасположения=@Id)
+          AND (@Search='' OR РасположениеPath1 LIKE '%'+@Search+'%' OR Расположение LIKE '%'+@Search+'%')
+        ORDER BY L, КодРасположения
+        """;
+
+    /// <summary>Открытые расположения для назначения из Users.</summary>
     public const string SELECT_EmployeeLocations = """
         SELECT TOP (@LimitPlusOne) КодРасположения, РасположениеPath1
         FROM dbo.vwРасположения WHERE Закрыто=0 AND
@@ -1785,6 +1794,8 @@ public static class SQLQueries
         SELECT CASE WHEN EXISTS (
             SELECT 1 FROM dbo.Сотрудники target
             WHERE target.КодСотрудника=@EmployeeId
+              AND (@FromPersons=0 OR (ISNULL(target.Состояние,-1)<>3
+                  AND NOT (target.КодОбщегоСотрудника IS NULL AND ISNULL(target.Состояние,-1)=0 AND target.КодЛица IS NULL)))
               AND EXISTS (SELECT 1 FROM dbo.fn_ТекущиеРоли() r
                   WHERE r.КодРоли IN (31,43,32)
                     AND (r.КодЛица=0 OR r.КодЛица IN
@@ -1801,6 +1812,9 @@ public static class SQLQueries
 
         """ + WorkplaceSnapshot + """
         IF @state IS NULL OR @state=N'' OR CONVERT(varbinary(max),@state)<>CONVERT(varbinary(max),@Expected)
+          OR (@FromPersons=1 AND NOT EXISTS (SELECT 1 FROM dbo.Сотрудники s WITH (HOLDLOCK)
+              WHERE s.КодСотрудника=@EmployeeId AND ISNULL(s.Состояние,-1)<>3
+                AND NOT (s.КодОбщегоСотрудника IS NULL AND ISNULL(s.Состояние,-1)=0 AND s.КодЛица IS NULL)))
           OR NOT EXISTS(SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@ActorId AND SID=SUSER_SID() AND SUSER_SNAME()=@Login)
           OR NOT EXISTS(SELECT 1 FROM dbo.Сотрудники target WHERE target.КодСотрудника=@EmployeeId
               AND EXISTS(SELECT 1 FROM dbo.fn_ТекущиеРоли() r WHERE r.КодРоли IN (31,43,32)
