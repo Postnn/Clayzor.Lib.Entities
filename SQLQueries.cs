@@ -8,6 +8,71 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // DS_person. Сохраняем размер выходного varchar(50) из GetCaption.
+    internal const string PersonSoapCaption = """
+        SELECT CONVERT(varchar(50), Кличка) AS Value
+        FROM Справочники.dbo.vwЛица
+        WHERE КодЛица = @Id AND @Actor > 0
+        """;
+
+    // DS_doc. Результат принадлежит текущему контексту документов.
+    internal const string PersonSoapDocument = """
+        SELECT TOP (2) CONVERT(varchar(12), КодЛица) AS Value
+        FROM vwНастройки WHERE @Actor > 0
+        """;
+
+    // DS_person. Справочники фильтруют строки в контексте Windows текущего сотрудника.
+    private const string PersonSoapFilters = """
+        @Actor > 0
+        AND (@Kind IS NULL OR p.ТипЛица = @Kind)
+        AND (@Verified IS NULL OR p.Проверено = @Verified)
+        AND (@Project = 0 OR p.КодБизнесПроекта IS NOT NULL)
+        AND (@Excluded IS NULL OR p.КодЛица <> @Excluded)
+        """;
+
+    internal const string PersonSoapSearch = """
+        DECLARE @pattern nvarchar(max);
+        IF @Numeric = 0
+        BEGIN
+            SET @pattern = LTRIM(RTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+                Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceRusLat(@Text)))));
+            WHILE CHARINDEX('  ', @pattern) > 0 SET @pattern = REPLACE(@pattern, '  ', ' ');
+            SET @pattern = REPLACE(' ' + @pattern, ' ', '% ') + '%';
+        END;
+        SELECT TOP (@Take) p.КодЛица, p.Кличка, p.ИНН
+        FROM Справочники.dbo.vwЛица p
+        WHERE
+        """ + " " + PersonSoapFilters + """
+
+        AND ((@Numeric = 1 AND (p.ИНН LIKE @Text + '%' OR p.КодЛица = @Code))
+             OR (@Numeric = 0 AND (' ' + p.КличкаRL) LIKE @pattern))
+        AND (@Area IS NULL OR ISNULL(p.КодТерритории, 0) = @Area)
+        AND (@UnionOnly = 0 OR EXISTS (SELECT 1 FROM Справочники.dbo.ТаможенныйСоюз u
+            WHERE u.КодТерритории = p.КодТерритории))
+        AND (@ValidAt IS NULL OR EXISTS (SELECT 1 FROM Справочники.dbo.vwКарточкиЮрЛиц j
+            WHERE j.КодЛица = p.КодЛица AND j.От <= @ValidAt AND j.До > @ValidAt)
+            OR EXISTS (SELECT 1 FROM Справочники.dbo.vwКарточкиФизЛиц n
+            WHERE n.КодЛица = p.КодЛица AND n.От <= @ValidAt AND n.До > @ValidAt))
+        AND (@Link IS NULL OR (@Direction IN (0, 1) AND EXISTS (
+            SELECT 1 FROM Справочники.dbo.vwСвязиЛиц l WHERE l.КодЛицаРодителя = @Link
+            AND l.КодЛицаПотомка = p.КодЛица AND (@Relation IS NULL OR l.КодТипаСвязиЛиц = @Relation)))
+            OR (@Direction IN (0, 2) AND EXISTS (
+            SELECT 1 FROM Справочники.dbo.vwСвязиЛиц l WHERE l.КодЛицаПотомка = @Link
+            AND l.КодЛицаРодителя = p.КодЛица AND (@Relation IS NULL OR l.КодТипаСвязиЛиц = @Relation))))
+        AND (@Limited = 0 OR p.КодЛица IN @Ids)
+        ORDER BY p.Кличка, p.КодЛица
+        """;
+
+    internal const string PersonSoapBank = """
+        DECLARE @prefix nvarchar(max);
+        SET @prefix = RTRIM(LTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+            Инвентаризация.dbo.fn_SplitWords(@Text)))) + '%';
+        SELECT COUNT(*) AS Matches, CASE WHEN COUNT(*) = 1 THEN MIN(p.КодЛица) ELSE 0 END AS Id
+        FROM Справочники.dbo.vwЛица p
+        WHERE ((@Swift = 1 AND p.SWIFT LIKE @prefix) OR (@Swift = 0 AND p.БИК LIKE @prefix))
+        AND
+        """ + " " + PersonSoapFilters;
+
     // DS_person. Общая видимость для четырёх операций. Только первые две подписи ограничены varchar(100).
     internal const string StoreSoapRead="""
         SELECT s.КодХранителя StoreKeeper,s.КодРаспорядителя StoreManager,
