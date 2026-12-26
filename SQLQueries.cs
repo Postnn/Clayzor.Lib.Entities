@@ -1918,11 +1918,37 @@ public static class SQLQueries
         WHERE КодЗамещенияСотрудников=@Id AND КодСотрудникаЗамещаемого=@EmployeeId AND Изменено=@ChangedAt
         SELECT @@ROWCOUNT
         """;
+    // INSTEAD OF INSERT создаёт строку внутри триггера. Сначала исключаем уже существующую
+    // пару на этот период, затем читаем единственный ключ под той же блокировкой.
     internal const string INSERT_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
-        INSERT dbo.ЗамещенияСотрудников
-            (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
-        VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
-        SELECT @@ROWCOUNT
+        SET XACT_ABORT ON
+        DECLARE @NewId int
+        BEGIN TRY
+            BEGIN TRANSACTION
+            IF EXISTS (SELECT 1 FROM dbo.ЗамещенияСотрудников WITH (UPDLOCK,HOLDLOCK)
+                WHERE КодСотрудникаЗамещаемого=@EmployeeId AND КодСотрудникаЗамещающего=@DeputyId
+                  AND От=@StartDate AND До=@ReturnDate)
+            BEGIN
+                ROLLBACK TRANSACTION
+                SELECT 0
+                RETURN
+            END
+            INSERT dbo.ЗамещенияСотрудников
+                (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
+            VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
+            SELECT @NewId=CASE WHEN COUNT(*)=1 THEN MIN(КодЗамещенияСотрудников) END
+            FROM dbo.ЗамещенияСотрудников
+            WHERE КодСотрудникаЗамещаемого=@EmployeeId AND КодСотрудникаЗамещающего=@DeputyId
+              AND От=@StartDate AND До=@ReturnDate AND КодДокумента=@DocumentId
+            IF ISNULL(@NewId,0)>0 COMMIT TRANSACTION ELSE ROLLBACK TRANSACTION
+            SELECT ISNULL(@NewId,0)
+        END TRY
+        BEGIN CATCH
+            IF XACT_STATE()<>0 ROLLBACK TRANSACTION
+            DECLARE @Failure nvarchar(2048)
+            SET @Failure=ERROR_MESSAGE()
+            RAISERROR(N'%s',16,1,@Failure)
+        END CATCH
         """;
     internal const string UPDATE_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
         UPDATE dbo.ЗамещенияСотрудников SET От=@StartDate, До=@ReturnDate,
