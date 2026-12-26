@@ -44,12 +44,10 @@ public static class PersonLookupSelectionData
         bool startsWith, int? parentId, int? childId, IReadOnlyList<int> typeIds, int startFrom, int limitPlusOne,
         int id = 0, CancellationToken cancellationToken = default)
     {
-        var pattern = string.IsNullOrWhiteSpace(search) ? "" :
-            (startsWith ? "" : "%") + search.Trim() + "%";
         return (await db.QueryRequiredAsync<PersonLinkLookup>(SQLQueries.SELECT_PersonLinkLookup, new
         {
             Id = id, ParentId = parentId ?? 0, ChildId = childId ?? 0,
-            TypeIdsXml = IdsXml(typeIds), Search = string.IsNullOrWhiteSpace(search) ? "" : search.Trim(), Pattern = pattern,
+            TypeIdsXml = IdsXml(typeIds), Search = string.IsNullOrWhiteSpace(search) ? "" : search.Trim(), StartsWith = startsWith,
             StartFrom = Math.Max(1, startFrom), LimitPlusOne = Math.Max(1, limitPlusOne)
         }, cancellationToken)).ToArray();
     }
@@ -82,9 +80,11 @@ public static class PersonLookupSelectionData
         IReadOnlyList<int> typeIds, int id, int ownerType, CancellationToken cancellationToken = default)
     {
         if (personId <= 0 || id <= 0) return null;
-        return (await db.QueryRequiredAsync<PersonContactLookup>(SQLQueries.SELECT_PersonContactLookupById,
+        var result = (await db.QueryRequiredAsync<PersonContactLookup>(SQLQueries.SELECT_PersonContactLookupById,
             new { Id = id, PersonId = personId, TypeIdsXml = IdsXml(typeIds), OwnerType = ownerType },
             cancellationToken)).SingleOrDefault();
+        if (result is null || result.PersonId == personId) return result;
+        return result is { PersonId: 0, LinkId: > 0 } ? result with { PersonId = personId } : null;
     }
 
     /// <summary>Формирует безопасный XML-набор числовых ID для SQL Server 2008 R2.</summary>

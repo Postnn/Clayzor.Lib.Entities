@@ -62,7 +62,7 @@ public static class ResponsibleEmployeeWriteData
         if (desired.Length > 0)
         {
             var existing = (await connection.QueryAsync<int>(new CommandDefinition(
-                SQLQueries.SELECT_ResponsibleEmployeesAllowed, new { Desired = desired }, transaction,
+                SQLQueries.SELECT_ResponsibleEmployeesAllowed, new { request.PersonId, Desired = desired }, transaction,
                 cancellationToken: cancellationToken))).Distinct().ToArray();
             if (existing.Length != desired.Length) return ResponsibleWriteStatus.Denied;
         }

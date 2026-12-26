@@ -3028,8 +3028,10 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Допустимые сотрудники по Инвентаризации, без принятия несуществующих ID.</summary>
     internal const string SELECT_ResponsibleEmployeesAllowed = """
         SELECT e.КодСотрудника -- существующий сотрудник
-        FROM Инвентаризация.dbo.Сотрудники e
-        WHERE e.КодСотрудника IN @Desired
+        FROM dbo.vwЛица p
+        CROSS JOIN Инвентаризация.dbo.Сотрудники e
+        WHERE p.КодЛица = @PersonId AND dbo.fn_Лица_УровеньДоступа(p.КодЛица) >= 2
+          AND e.КодСотрудника IN @Desired
         """;
 
     /// <summary>Удаление только одной явно снятой пары.</summary>
@@ -3246,6 +3248,17 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Поиск связей для DBSelect с направлением, типами, IDs, StartFrom и Limit+1.</summary>
     internal const string SELECT_PersonLinkLookup = """
         DECLARE @TypeIdsXmlValue xml=@TypeIdsXml;
+        DECLARE @Words TABLE (Pattern nvarchar(max));
+        DECLARE @Rest nvarchar(max), @End int;
+        SET @Rest = LTRIM(RTRIM(Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceKeySymbols(@Search))));
+        WHILE LEN(@Rest) > 0
+        BEGIN
+            SET @End = CHARINDEX(' ', @Rest + ' ');
+            INSERT INTO @Words (Pattern)
+                SELECT CASE WHEN @StartsWith = 1 THEN N'% ' ELSE N'%' END
+                       + Инвентаризация.dbo.fn_ReplaceRusLat(LEFT(@Rest, @End - 1)) + N'%';
+            SET @Rest = LTRIM(SUBSTRING(@Rest, @End + 1, LEN(@Rest)));
+        END;
         WITH ranked AS (
             SELECT l.КодСвязиЛиц AS Id, l.КодТипаСвязиЛиц AS TypeId,
                    l.КодЛицаРодителя AS ParentId, l.КодЛицаПотомка AS ChildId,
@@ -3259,7 +3272,9 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
               AND (@ChildId=0 OR l.КодЛицаПотомка=@ChildId)
               AND (NOT EXISTS (SELECT 1 FROM @TypeIdsXmlValue.nodes('/r/p') AS ids(x))
                    OR l.КодТипаСвязиЛиц IN (SELECT x.value('@id','int') FROM @TypeIdsXmlValue.nodes('/r/p') AS ids(x)))
-              AND (@Search='' OR p.Кличка LIKE @Pattern OR c.Кличка LIKE @Pattern)
+              AND NOT EXISTS (SELECT 1 FROM @Words w
+                  WHERE NOT (N' ' + ISNULL(p.КличкаRL, '') LIKE w.Pattern
+                          OR N' ' + ISNULL(c.КличкаRL, '') LIKE w.Pattern))
         )
         SELECT TOP (@LimitPlusOne) Id,TypeId,ParentId,ChildId,ParentName,ChildName
         FROM ranked WHERE RowNumber>=@StartFrom ORDER BY RowNumber

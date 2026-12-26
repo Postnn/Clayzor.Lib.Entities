@@ -128,9 +128,11 @@ public static class PersonContactRules
     private static bool ValidEmail(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsWhiteSpace)) return false;
-        var parts = value.Split('@');
-        return parts.Length == 2 && parts[0].Length > 0 && parts[1].Contains('.') &&
-            !parts[1].StartsWith('.') && !parts[1].EndsWith('.');
+        return System.Net.Mail.MailAddress.TryCreate(value, out var address) &&
+            address.Address == value && address.Host.Contains('.') &&
+            address.Host.Split('.').All(label => label.Length is > 0 and <= 63 &&
+                !label.StartsWith('-') && !label.EndsWith('-') &&
+                label.All(c => char.IsLetterOrDigit(c) || c == '-'));
     }
 
     private static void Length(ICollection<string> errors, string? value, int maximum, string label)

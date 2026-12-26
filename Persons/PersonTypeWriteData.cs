@@ -71,7 +71,8 @@ public static class PersonTypeWriteData
         var access = (await connection.QueryAsync<AccessRow>(new CommandDefinition(
             SQLQueries.SELECT_PersonAccessSnapshot, new { PersonId = request.PersonId, CardId = 0 }, transaction,
             cancellationToken: cancellationToken))).SingleOrDefault();
-        if (access is null || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
+        if (access is null || access.PersonType != request.PersonType || access.PersonType is not (1 or 2) ||
+            access.AccessLevel is < 1 or > 4 || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
                 request.MinLevelChecked, request.MinLevelNotChecked)) return PersonTypeSaveStatus.Denied;
         var visible = current.Where(row => row.EmployeeId == 0 && row.Visible).Select(row => row.TypeId).ToArray();
         if (visible.Except(expected).Any() || expected.Except(visible).Any()) return PersonTypeSaveStatus.Conflict;
@@ -106,6 +107,8 @@ public static class PersonTypeWriteData
 
     private sealed class AccessRow
     {
+        /// <summary>Фактический вид лица из снимка внутри транзакции.</summary>
+        public int PersonType { get; set; }
         public int AccessLevel { get; set; }
         public bool Verified { get; set; }
     }
