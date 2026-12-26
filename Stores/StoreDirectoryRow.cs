@@ -77,12 +77,23 @@ public sealed class StoreDirectoryRow
         CancellationToken token, StoreFilter filter, StoreQueryCatalog? catalog, Dapper.DynamicParameters args)
     {
         if (actor.Id <= 0) throw new UnauthorizedAccessException("Не определён сотрудник.");
+        ValidateSize(filter,excluded,types);
         args.AddDynamicParams(new { Excluded = excluded, Kind = kind, VirtualResource = StoreLookup.VirtualResource(kind),
             Types = types, FilterTypes = types.Length > 0 });
         StoreQueryPredicate[] predicates = [];
         if (filter.Query is {} ids)
             predicates = await (catalog ?? throw StoreQueryCatalog.Unavailable()).ResolveAsync(actor,ids,token);
         return SQLQueries.StorePageSql(filter,args,false,predicates,true,true);
+    }
+
+    private static void ValidateSize(StoreFilter filter,int[] excluded,int[] types)
+    {
+        var lists = new[] { filter.Store,filter.Type,filter.Storage,filter.Keeper,filter.Manager,
+            filter.ManagerDepartment,filter.Resource,filter.Agreement };
+        var texts = new[] { filter.Text,filter.Name,filter.Iban,filter.Department,filter.Description };
+        var parameters = lists.Sum(x => x?.Ids.Length ?? 0) + excluded.Length + types.Length
+            + texts.Sum(x => ((x?.Value.Length ?? 0) + 1) / 2);
+        if (parameters > 2050) throw new FormatException("Слишком много параметров поиска.");
     }
 
     private static async Task<StoreDirectoryRow[]> ReadCoreAsync(DbManager persons, Employee actor,string text,
@@ -93,12 +104,7 @@ public sealed class StoreDirectoryRow
         if (page < 1 || size is < 1 or > 999) throw new ArgumentOutOfRangeException(nameof(page));
         if (filter != null)
         {
-            var lists = new[] { filter.Store,filter.Type,filter.Storage,filter.Keeper,filter.Manager,
-                filter.ManagerDepartment,filter.Resource,filter.Agreement };
-            var texts = new[] { filter.Text,filter.Name,filter.Iban,filter.Department,filter.Description };
-            var parameters = lists.Sum(x => x?.Ids.Length ?? 0) + excluded.Length + types.Length
-                + texts.Sum(x => ((x?.Value.Length ?? 0) + 1) / 2);
-            if (parameters > 2050) throw new FormatException("Слишком много параметров поиска.");
+            ValidateSize(filter,excluded,types);
             text = "";
         }
         text = text.Trim();

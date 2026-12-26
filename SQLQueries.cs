@@ -401,6 +401,10 @@ public static class SQLQueries
         SELECT * FROM Stores WHERE Position BETWEEN @Start AND @Finish ORDER BY Position
         """;
 
+    /// <summary>Идентификаторы строк группы из проверенного источника и построенного сервером условия.</summary>
+    public static string StoreGridIds(string source,string where) =>
+        $"SELECT Id FROM ({source}) q WHERE {where}";
+
     private const string StoreGridSource = """
         SELECT Id, Name, Iban, Branch, Note, ValidFrom, ValidThrough, /*captions*/ AgreementId
         FROM (
@@ -424,11 +428,11 @@ public static class SQLQueries
     private const string StoreCaptions = """
         TypeId, StorageId, ResourceId, KeeperId, ManagerId, ManagerDepartmentId,
         (SELECT t.ТипСклада FROM dbo.ТипыСкладов t WHERE t.КодТипаСклада=q.TypeId) AS TypeName,
-        (SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=q.StorageId) AS Storage,
+        ISNULL(CONVERT(nvarchar(max),(SELECT m.МестоХранения FROM dbo.МестаХранения m WHERE m.КодМестаХранения=q.StorageId)),N'#'+CONVERT(nvarchar(11),q.StorageId)) AS Storage,
         (SELECT r.РесурсРус FROM dbo.Ресурсы r WHERE r.КодРесурса=q.ResourceId) AS Resource,
-        (SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=q.KeeperId) AS Keeper,
-        (SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=q.ManagerId) AS Manager,
-        (SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=q.ManagerDepartmentId) AS ManagerDepartment,
+        ISNULL(CONVERT(nvarchar(max),(SELECT k.Кличка FROM dbo.vwЛица k WHERE k.КодЛица=q.KeeperId)),N'#'+CONVERT(nvarchar(11),q.KeeperId)) AS Keeper,
+        ISNULL(CONVERT(nvarchar(max),(SELECT m.Кличка FROM dbo.vwЛица m WHERE m.КодЛица=q.ManagerId)),N'#'+CONVERT(nvarchar(11),q.ManagerId)) AS Manager,
+        ISNULL(CONVERT(nvarchar(max),(SELECT d.Подразделение FROM dbo.vwПодразделенияЛиц d WHERE d.КодПодразделенияЛица=q.ManagerDepartmentId)),N'#'+CONVERT(nvarchar(11),q.ManagerDepartmentId)) AS ManagerDepartment,
         """;
 
     /// <summary>DS_person. Поиск по коду или общей строке в видимых складах с серверной пагинацией SQL Server 2008.</summary>
