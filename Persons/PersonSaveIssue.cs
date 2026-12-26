@@ -5,6 +5,10 @@ namespace Clayzor.Lib.Entities.Persons;
 /// <summary>Совпадение, возвращаемое процедурой сохранения карточки лица.</summary>
 public sealed class PersonSaveIssue
 {
+    internal string? CommandSnapshot { get; set; }
+    internal string? ContextSnapshot { get; set; }
+    internal SaveAction Action { get; set; }
+
     /// <summary>Признак полного совпадения: 0 — полное, иное — частичное.</summary>
     public int R { get; set; }
 

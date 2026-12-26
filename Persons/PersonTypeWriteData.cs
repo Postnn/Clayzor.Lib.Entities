@@ -1,5 +1,6 @@
 using System.Data;
 using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.PersonTypes;
 using Dapper;
 
 namespace Clayzor.Lib.Entities.Persons;
@@ -26,8 +27,35 @@ public sealed record PersonTypeWriteRequest(int PersonId, int PersonType, int Cu
 public static class PersonTypeWriteData
 {
     /// <summary>Проверяет актуальный снимок и права, затем добавляет/снимает только изменённые типы.</summary>
-    public static async Task<PersonTypeSaveStatus> SaveAsync(DbManager db, PersonTypeWriteRequest request,
-        CancellationToken cancellationToken = default)
+    public static Task<PersonTypeSaveStatus> SaveAsync(DbManager db, PersonTypeWriteRequest request,
+        CancellationToken cancellationToken = default) =>
+        SaveCoreAsync(db, request, null, cancellationToken);
+
+    internal static bool AllowsEditor(PersonDossierSection section) =>
+        section.ViewName == "PersonTypes" && string.Equals(section.ListEditCommand?.Trim(), "choosetypes", StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<(int[] Expected, AvailablePersonType[] Options)?> ReadEditorAsync(
+        DbManager db, int personId, int personType, int sectionId, CancellationToken token)
+    {
+        var access = await PersonAccessData.ReadSnapshotAsync(db, personId, token);
+        if (access is null || access.PersonId != personId || access.PersonType != personType) return null;
+        var section = (await db.QueryRequiredAsync<PersonDossierSection>(SQLQueries.SELECT_PersonDossierSections,
+            new { PersonType = personType }, token)).SingleOrDefault(x => x.Id == sectionId && AllowsEditor(x));
+        if (section is null || !PersonAccessPolicy.CanUseSection(access.Level, access.Verified,
+            section.MinLevelChecked, section.MinLevelNotChecked)) return null;
+        var current = await db.QueryRequiredAsync<AssignmentRow>(SQLQueries.SELECT_PersonTypeWriteCurrent,
+            new { PersonId = personId }, token);
+        var options = await db.QueryRequiredAsync<AvailablePersonType>(SQLQueries.SELECT_AvailablePersonTypes,
+            new { ThemeIds = (string?)null, Catalog = (int?)null }, token);
+        return (current.Where(x => x.Visible && x.EmployeeId == 0).Select(x => x.TypeId).Distinct().ToArray(),
+            options.DistinctBy(x => x.Id).ToArray());
+    }
+
+    internal static Task<PersonTypeSaveStatus> SaveDossierAsync(DbManager db, PersonTypeWriteRequest request,
+        int sectionId, CancellationToken token) => SaveCoreAsync(db, request, sectionId, token);
+
+    private static async Task<PersonTypeSaveStatus> SaveCoreAsync(DbManager db, PersonTypeWriteRequest request,
+        int? sectionId, CancellationToken cancellationToken)
     {
         var expected = request.ExpectedVisibleIds.Distinct().ToArray();
         var desired = request.DesiredVisibleIds.Distinct().ToArray();
@@ -43,7 +71,7 @@ public static class PersonTypeWriteData
             using var transaction = connection.BeginTransaction();
             try
             {
-                var result = await SaveInTransactionAsync(connection, transaction, request, cancellationToken);
+                var result = await SaveInTransactionAsync(connection, transaction, request, cancellationToken, sectionId);
                 if (result is PersonTypeSaveStatus.Saved or PersonTypeSaveStatus.NoChanges) transaction.Commit();
                 else transaction.Rollback();
                 return result;
@@ -58,7 +86,7 @@ public static class PersonTypeWriteData
 
     internal static async Task<PersonTypeSaveStatus> SaveInTransactionAsync(
         System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
-        PersonTypeWriteRequest request, CancellationToken cancellationToken)
+        PersonTypeWriteRequest request, CancellationToken cancellationToken, int? sectionId = null)
     {
         var expected = request.ExpectedVisibleIds.Distinct().ToArray();
         var desired = request.DesiredVisibleIds.Distinct().ToArray();
@@ -74,6 +102,15 @@ public static class PersonTypeWriteData
         if (access is null || access.PersonType != request.PersonType || access.PersonType is not (1 or 2) ||
             access.AccessLevel is < 1 or > 4 || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel, access.Verified,
                 request.MinLevelChecked, request.MinLevelNotChecked)) return PersonTypeSaveStatus.Denied;
+        if (sectionId.HasValue)
+        {
+            var definition = (await connection.QueryAsync<PersonDossierSection>(new CommandDefinition(
+                SQLQueries.SELECT_PersonDossierSections, new { access.PersonType }, transaction,
+                cancellationToken: cancellationToken))).SingleOrDefault(x => x.Id == sectionId && AllowsEditor(x));
+            if (definition is null || !PersonAccessPolicy.CanUseSection((PersonAccessLevel)access.AccessLevel,
+                access.Verified, definition.MinLevelChecked, definition.MinLevelNotChecked))
+                return PersonTypeSaveStatus.Denied;
+        }
         var visible = current.Where(row => row.EmployeeId == 0 && row.Visible).Select(row => row.TypeId).ToArray();
         if (visible.Except(expected).Any() || expected.Except(visible).Any()) return PersonTypeSaveStatus.Conflict;
         if (desired.Length > 0)
