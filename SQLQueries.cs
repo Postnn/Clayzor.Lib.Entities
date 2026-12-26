@@ -1769,10 +1769,12 @@ public static class SQLQueries
         SELECT @@ROWCOUNT
         """;
     internal const string INSERT_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
+        DECLARE @created TABLE (Id int)
         INSERT dbo.ЗамещенияСотрудников
             (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
+        OUTPUT INSERTED.КодЗамещенияСотрудников INTO @created
         VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
-        SELECT @@ROWCOUNT
+        SELECT Id FROM @created
         """;
     internal const string UPDATE_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
         UPDATE dbo.ЗамещенияСотрудников SET От=@StartDate, До=@ReturnDate,

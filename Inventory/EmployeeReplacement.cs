@@ -85,7 +85,12 @@ public sealed record EmployeeReplacement
         }
         var sql = delete ? SQLQueries.DELETE_EmployeeReplacement :
             Id == 0 ? SQLQueries.INSERT_EmployeeReplacement : SQLQueries.UPDATE_EmployeeReplacement;
-        return await db.ExecuteWriteScalarAsync<int>(sql, parameters) == 1
-            ? null : ("", "Замещение уже изменено или удалено. Обновите форму.");
+        var result = await db.ExecuteWriteScalarAsync<int>(sql, parameters);
+        if (!delete && Id == 0 && result > 0)
+        {
+            Id = result;
+            return null;
+        }
+        return result == 1 ? null : ("", "Замещение уже изменено или удалено. Обновите форму.");
     }
 }
