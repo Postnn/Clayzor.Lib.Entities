@@ -1504,8 +1504,18 @@ public static class SQLQueries
         LEFT JOIN dbo.ЗамещенияСотрудников r ON r.КодСотрудникаЗамещаемого=s.КодСотрудника
             AND r.КодЗамещенияСотрудников=@Id
         LEFT JOIN dbo.Сотрудники editor ON editor.КодСотрудника=r.Изменил
-        WHERE (@Id=0 AND s.КодСотрудника=@EmployeeId)
-           OR (@Id>0 AND r.КодЗамещенияСотрудников=@Id AND (@EmployeeId IS NULL OR @EmployeeId=s.КодСотрудника))
+        WHERE ((@Id=0 AND s.КодСотрудника=@EmployeeId)
+           OR (@Id>0 AND r.КодЗамещенияСотрудников=@Id AND (@EmployeeId IS NULL OR @EmployeeId=s.КодСотрудника)))
+          AND EXISTS (SELECT 1 FROM dbo.Сотрудники actor
+                      WHERE (@ActorId IS NULL OR actor.КодСотрудника=@ActorId)
+                        AND actor.SID=SUSER_SID()
+                        AND (@Login IS NULL OR SUSER_SNAME()=@Login)
+                        AND EXISTS (SELECT 1 FROM dbo.Сотрудники target
+                                    WHERE target.КодСотрудника=s.КодСотрудника
+                                      AND (target.КодСотрудника=actor.КодСотрудника
+                                           OR EXISTS (SELECT 1 FROM dbo.fn_Подчинённые() p
+                                                      WHERE p.КодСотрудника=target.КодСотрудника
+                                                         OR p.КодСотрудника=target.КодНепосредственногоРуководителя))))
         """;
 
     private const string EmployeeReplacementAccessGuard = """
@@ -2931,7 +2941,9 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц AND l.КодТипаСвязиЛиц=1
         WHERE c.КодКонтакта=@Id
           AND (c.КодЛица=@PersonId OR (l.КодСвязиЛиц IS NOT NULL
-               AND (l.КодЛицаПотомка=@PersonId OR l.КодЛицаРодителя=@PersonId)))
+               AND ((@OwnerType=2 AND l.КодЛицаПотомка=@PersonId)
+                 OR (@OwnerType=1 AND l.КодЛицаРодителя=@PersonId)
+                 OR (@OwnerType=0 AND (l.КодЛицаПотомка=@PersonId OR l.КодЛицаРодителя=@PersonId)))))
           AND dbo.fn_Лица_УровеньДоступа(@PersonId)>0
           AND (@OwnerType IN (0,1,2))
           AND (NOT EXISTS (SELECT 1 FROM @TypeIdsXmlValue.nodes('/r/p') AS ids(x))
@@ -2995,7 +3007,8 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         WHERE c.КодКонтакта=@Id
           AND (c.КодЛица IS NOT NULL OR l.КодСвязиЛиц IS NOT NULL)
           AND (@ContextPersonId=0 OR c.КодЛица=@ContextPersonId
-               OR l.КодЛицаПотомка=@ContextPersonId OR l.КодЛицаРодителя=@ContextPersonId)
+               OR (l.КодЛицаПотомка=@ContextPersonId AND owner.ТипЛица=2)
+               OR (l.КодЛицаРодителя=@ContextPersonId AND owner.ТипЛица=1))
           AND dbo.fn_Лица_УровеньДоступа(owner.КодЛица)>0
         """;
 

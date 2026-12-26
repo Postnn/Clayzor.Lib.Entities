@@ -70,6 +70,7 @@ public static class JuridicalPersonData
         if (cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        cancellationToken.ThrowIfCancellationRequested();
         var affected = await persons.RunDbAsync(SQLQueries.BATCH_JuridicalCardDelete, new { cardId, personId },
             connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_JuridicalCard,
                 new { CardId = cardId, PersonId = personId }, cancellationToken: cancellationToken)));

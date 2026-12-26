@@ -45,6 +45,7 @@ public static class PersonContactData
         if (errors.Count > 0) return new(PersonSaveStatus.Denied, 0, [], "Validation");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Employee");
+        cancellationToken.ThrowIfCancellationRequested();
         var command = PersonContactRules.ForSave(contact);
         if (command.Id == 0)
         {
@@ -72,6 +73,7 @@ public static class PersonContactData
             return new(PersonSaveStatus.Denied, 0, [], "Owner");
         if (await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken) is not { Id: > 0 })
             return new(PersonSaveStatus.Denied, 0, [], "Employee");
+        cancellationToken.ThrowIfCancellationRequested();
         var affected = await persons.RunDbAsync(SQLQueries.BATCH_PersonContactWrite, contact,
             connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_PersonContact,
                 new { contact.Id, ContextPersonId = contextPersonId, OwnerType = contact.OwnerPersonType,

@@ -140,6 +140,7 @@ public static class PersonCardSaveData
                 individual.ДатаРождения = access.Birthday;
             request.Примечание = access.Comment;
             request.Проверено = access.Verified;
+            request.КодБизнесПроекта = access.BusinessProjectId;
         }
         var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
         var parameters = Parameters(request, check);

@@ -137,17 +137,17 @@ public sealed record PersonSaveOperationResult(PersonSaveStatus Status, int NewI
 /// <summary>Определяет Check отдельно от Verified, клиентского Confirmed и права записи.</summary>
 public static class PersonCardSavePolicy
 {
-    /// <summary>Действие 2 ставит Check=writeGranted; версии 1/3 ставят Check по типу операции или валидному подтверждению.</summary>
+    /// <summary>Действие 2 ставит Check=writeGranted; версии 1/3 ставят Check=тип операции независимо от подтверждения.</summary>
     public static bool Check(PersonCardForSave request, Employee currentUser, bool writeGranted,
         PersonSaveConfirmation? confirmation, bool requisitesOperation)
     {
         if (!writeGranted) return false;
         if (request.WhatDo == SaveAction.РедактироватьЛицо) return true;
+        if (request.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) return requisitesOperation;
         if (confirmation is not null)
             return confirmation.TargetPersonId == request.КодЛица &&
                 string.Equals(confirmation.ExpectedSnapshot, confirmation.ActualSnapshot, StringComparison.Ordinal) &&
                 PersonDuplicatePolicy.CanContinue(confirmation.Issues, writeGranted, currentUser, request.КодЛица);
-        if (request.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) return requisitesOperation;
         return false;
     }
 }
