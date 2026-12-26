@@ -96,8 +96,8 @@ public static class PersonInfoData
         if (personId <= 0) return null;
         var access = await PersonAccessData.ReadSnapshotAsync(persons, personId, cancellationToken);
         if (access is null || access.Level == PersonAccessLevel.None) return null;
-        return (await persons.QueryRequiredAsync<PersonLogotype>(SQLQueries.SELECT_PersonInfoLogotype,
-            new { PersonId = personId, PhotoId = (int?)null }, cancellationToken)).FirstOrDefault()?.Bytes;
+        return (await persons.QueryRequiredAsync<byte[]>(SQLQueries.SELECT_PersonInfoLogotype,
+            new { PersonId = personId }, cancellationToken)).FirstOrDefault();
     }
 
     /// <summary>Возвращает последнюю фотографию по пересечению лица и phId после проверки владельца.</summary>
@@ -105,11 +105,13 @@ public static class PersonInfoData
         CancellationToken cancellationToken = default)
     {
         if (personId is <= 0 || photoId is <= 0 || personId is null && photoId is null) return null;
-        var entry = (await persons.QueryRequiredAsync<PersonLogotype>(SQLQueries.SELECT_PersonInfoLogotype,
-            new { PersonId = personId, PhotoId = photoId }, cancellationToken)).FirstOrDefault();
-        if (entry is null || entry.PersonId <= 0) return null;
-        var access = await PersonAccessData.ReadSnapshotAsync(persons, entry.PersonId, cancellationToken);
-        return access is null || access.Level == PersonAccessLevel.None ? null : entry;
+        var ownerId = personId ?? (await persons.QueryRequiredAsync<int>(SQLQueries.SELECT_PersonLogotypeOwner,
+            new { PhotoId = photoId }, cancellationToken)).SingleOrDefault();
+        if (ownerId <= 0) return null;
+        var access = await PersonAccessData.ReadSnapshotAsync(persons, ownerId, cancellationToken);
+        if (access is null || access.Level == PersonAccessLevel.None) return null;
+        return (await persons.QueryRequiredAsync<PersonLogotype>(SQLQueries.SELECT_PersonLogotypeEntry,
+            new { PersonId = ownerId, PhotoId = photoId }, cancellationToken)).FirstOrDefault();
     }
 
     private static string PersonPhone(PersonContactRow row) => row.ContactType is >= 20 and <= 39 &&

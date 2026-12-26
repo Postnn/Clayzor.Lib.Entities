@@ -3430,14 +3430,30 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         WHERE КодЛица = @PersonId
         """;
 
-    /// <summary>Последний логотип с владельцем и датой. Параметры: PersonId, PhotoId.</summary>
+    /// <summary>Последний логотип лица. Параметр: PersonId.</summary>
     public const string SELECT_PersonInfoLogotype = """
+        SELECT TOP (1) Логотип
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛица = @PersonId
+        ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Владелец фотографии по phId до чтения содержимого. Параметр: PhotoId.</summary>
+    internal const string SELECT_PersonLogotypeOwner = """
+        SELECT TOP (1) КодЛица AS PersonId
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛоготипаЛица = @PhotoId
+        ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Последний логотип с владельцем и датой. Параметры: PersonId, PhotoId.</summary>
+    internal const string SELECT_PersonLogotypeEntry = """
         SELECT TOP (1) КодЛица AS PersonId, -- владелец изображения
                КодЛоготипаЛица AS PhotoId, -- идентификатор фотографии
                Логотип AS Bytes, -- содержимое изображения
                ДатаСохранения AS ChangedAt -- версия изображения
         FROM dbo.ЛоготипыЛиц
-        WHERE (@PersonId IS NULL OR КодЛица = @PersonId)
+        WHERE КодЛица = @PersonId
           AND (@PhotoId IS NULL OR КодЛоготипаЛица = @PhotoId)
         ORDER BY ДатаСохранения DESC
         """;
