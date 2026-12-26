@@ -3442,6 +3442,58 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         ORDER BY ДатаСохранения DESC
         """;
 
+    /// <summary>Сотрудник для сравнения с физлицом. Параметр: EmployeeId.</summary>
+    internal const string SELECT_PersonEmployeeComparison = """
+        SELECT КодСотрудника AS EmployeeId, -- идентификатор сотрудника
+               Сотрудник AS FullName, -- полное имя для псевдонима
+               Фамилия AS LastName, -- фамилия
+               Имя AS FirstName, -- имя
+               Отчество AS MiddleName, -- отчество
+               Пол AS Gender, -- пол
+               КодЛица AS PersonId -- связь с физлицом
+        FROM dbo.Сотрудники
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
+    /// <summary>Действующая карточка физлица для сравнения. Параметр: PersonId.</summary>
+    internal const string SELECT_PersonEmployeeCurrentCard = """
+        SELECT TOP (1) ФамилияРус AS LastName, -- фамилия карточки
+               ИмяРус AS FirstName, -- имя карточки
+               ОтчествоРус AS MiddleName, -- отчество карточки
+               Пол AS Gender -- пол карточки
+        FROM dbo.vwКарточкиФизЛиц
+        WHERE КодЛица = @PersonId AND От <= GETDATE() AND До > GETDATE()
+        ORDER BY От DESC
+        """;
+
+    /// <summary>Места работы сотрудника только из Инвентаризации. Параметр: EmployeeId.</summary>
+    internal const string SELECT_PersonEmployeePositions = """
+        SELECT КодЛица AS OrganizationId, -- организация-работодатель
+               Должность AS Position -- должность сотрудника
+        FROM dbo.Должности
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
+    /// <summary>Названия организаций работодателей. Параметр: IdsXml.</summary>
+    internal const string SELECT_PersonOrganizationNames = """
+        DECLARE @IdsXmlValue xml=@IdsXml;
+        SELECT КодЛица AS OrganizationId, -- идентификатор организации
+               Кличка AS Organization -- название организации
+        FROM dbo.vwЛица
+        WHERE КодЛица IN (SELECT x.value('@id','int') FROM @IdsXmlValue.nodes('/r/p') ids(x))
+        """;
+
+    /// <summary>Текущие места работы физлица по связям типа 1. Параметр: PersonId.</summary>
+    internal const string SELECT_PersonCurrentPositions = """
+        SELECT l.КодЛицаРодителя AS OrganizationId, -- организация-работодатель
+               p.Кличка AS Organization, -- название организации
+               l.Описание AS Position -- должность
+        FROM dbo.vwСвязиЛиц l
+        INNER JOIN dbo.vwЛица p ON p.КодЛица=l.КодЛицаРодителя
+        WHERE l.КодТипаСвязиЛиц=1 AND l.КодЛицаПотомка=@PersonId
+          AND l.От<=GETDATE() AND l.До>GETDATE()
+        """;
+
     /// <summary>Формат регистрационных номеров по территории. Параметр: TerritoryId.</summary>
     public const string SELECT_PersonRegistrationFormat = """
         SELECT КодТерритории, НазваниеОГРН, НазваниеИНН, НазваниеИНН2, НазваниеОКПО,
