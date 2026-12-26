@@ -119,4 +119,61 @@ internal static class PersonSoapSearch
         args.Add("Swift", swift);
         return (await persons.QueryRequiredAsync<BankResult>(SQLQueries.PersonSoapBank, args, token)).Single();
     }
+
+    private sealed class RailRow
+    {
+        /// <summary>Код МПС.</summary>
+        public int Code { get; set; }
+        /// <summary>Название станции.</summary>
+        public string Station { get; set; } = "";
+        /// <summary>Железная дорога.</summary>
+        public string Road { get; set; } = "";
+    }
+
+    internal static async Task<string> RailAsync(DbManager persons, Employee actor, string text,
+        string parameters, CancellationToken token)
+    {
+        if (actor.Id <= 0) throw new UnauthorizedAccessException();
+        var values = Parse(parameters);
+        text = text.Trim();
+        int? code = text.Any(char.IsAsciiDigit) ? Number(text) : null;
+        var road = values.GetValueOrDefault("rwstationroad") is null or "" or "-1"
+            ? -1 : Number(values["rwstationroad"]);
+        var limit = Ids(values.GetValueOrDefault("idlimit"));
+        var recommended = limit.Length == 0 ? Ids(values.GetValueOrDefault("idrecommended")) : [];
+        var ids = limit.Length > 0 ? limit : recommended;
+        async Task<RailRow[]> Read(bool fallback)
+        {
+            var args = new
+            {
+                Actor = actor.Id, Text = text, RailWay = road, Code = code, Fallback = fallback,
+                Limited = ids.Length > 0, Ids = ids, Take = fallback ? ids.Length : 50
+            };
+            return (await persons.QueryRequiredAsync<RailRow>(SQLQueries.PersonSoapRail, args, token)).ToArray();
+        }
+
+        var rows = await Read(false);
+        var advanced = limit.Length > 0 && rows.Length == 0;
+        if (recommended.Length > 0 && rows.Length != 1)
+        {
+            var reserve = await Read(true);
+            advanced = rows.Length != reserve.Length;
+            if (rows.Length == 0) rows = reserve;
+        }
+        token.ThrowIfCancellationRequested();
+        var root = new XElement("SearchResult", new XAttribute("showColumnNames", true));
+        if (limit.Length == 0 && values.GetValueOrDefault("footer") is { Length: > 0 } footer)
+            root.SetAttributeValue("advancedSearchRowCaption", footer);
+        if (values.GetValueOrDefault("header") is { Length: > 0 } header) root.SetAttributeValue("caption", header);
+        root.SetAttributeValue("showAdvancedSearchRow", advanced);
+        void Column(string name, string caption, string width) => root.Add(new XElement("Column",
+            new XAttribute("name", name), new XAttribute("caption", caption), new XAttribute("width", width)));
+        Column("KodMps", "КодМПС", "15px");
+        Column("StantsiyaZhD", "СтанцияЖД", "235px");
+        Column("ZheleznayaDoroga", "ЖелезнаяДорога", "150px");
+        foreach (var row in rows)
+            root.Add(new XElement("Row", new XAttribute("ID", row.Code), new XAttribute("KodMps", row.Code),
+                new XAttribute("StantsiyaZhD", row.Station), new XAttribute("ZheleznayaDoroga", row.Road)));
+        return root.ToString(SaveOptions.DisableFormatting);
+    }
 }

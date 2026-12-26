@@ -21,6 +21,82 @@ public static class SQLQueries
         FROM vwНастройки WHERE @Actor > 0
         """;
 
+    // DS_person. GetFullName требует действующей карточки, GetInfo сохраняет строку самого лица.
+    internal const string PersonSoapFullName = """
+        SELECT TOP (2) ISNULL(ISNULL(NULLIF(j.КраткоеНазваниеРус,''),j.КраткоеНазваниеЛат),p.Кличка) AS FullName
+        FROM Справочники.dbo.vwЛица p
+        LEFT JOIN Справочники.dbo.vwКарточкиЮрЛиц j ON p.КодЛица = j.КодЛица
+        LEFT JOIN Справочники.dbo.vwКарточкиФизЛиц n ON p.КодЛица = n.КодЛица
+        WHERE @Actor > 0 AND p.КодЛица = @Id
+          AND ((j.От <= @Day AND j.До > @Day) OR (n.От <= @Day AND n.До > @Day))
+        """;
+
+    internal const string PersonSoapType = """
+        SELECT ISNULL(CONVERT(int,ТипЛица),-1) FROM Справочники.dbo.vwЛица
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapInn = """
+        SELECT CONVERT(varchar(50),ISNULL(ИНН,'-1')) FROM Справочники.dbo.vwЛица
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapInfo = """
+        SELECT TOP (2) ISNULL(ISNULL(NULLIF(j.КраткоеНазваниеРус,''),j.КраткоеНазваниеЛат),p.Кличка) AS FullName,
+            p.ИНН AS Inn, p.КорСчет AS CorAccount, p.БИК AS Bik,
+            CONVERT(varchar(20),ISNULL(p.КодБизнесПроекта,'')) AS BProject,
+            ISNULL(CASE WHEN p.ТипЛица = 1 THEN j.КПП ELSE n.КПП END,'') AS Kpp,
+            ISNULL(CASE WHEN p.ТипЛица = 1 THEN ISNULL(NULLIF(j.АдресЮридический,''),j.АдресЮридическийЛат)
+                ELSE ISNULL(NULLIF(n.АдресЮридический,''),n.АдресЮридическийЛат) END,'') AS JAddress
+        FROM Справочники.dbo.vwЛица p
+        LEFT JOIN Справочники.dbo.vwКарточкиЮрЛиц j ON p.КодЛица = j.КодЛица AND j.От <= @Day AND j.До > @Day
+        LEFT JOIN Справочники.dbo.vwКарточкиФизЛиц n ON p.КодЛица = n.КодЛица AND n.От <= @Day AND n.До > @Day
+        WHERE @Actor > 0 AND p.КодЛица = @Id
+        """;
+
+    internal const string PersonSoapContacts = """
+        SELECT КодТипаКонтакта AS Kind, Контакт AS Value FROM vwКонтакты
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapContactTypes = """
+        SELECT КодТипаКонтакта AS Kind, ТипКонтакта AS Value FROM Справочники.dbo.ТипыКонтактов
+        WHERE @Actor > 0
+        """;
+
+    internal const string PersonSoapRailCaption = """
+        SELECT CONVERT(varchar(60), CASE WHEN @Formatted = 1
+            THEN СтанцияЖД + '(' + REPLACE(STR(КодМПС,6),' ','0') + ')' ELSE СтанцияЖД END)
+        FROM Справочники.dbo.СтанцииЖД WHERE @Actor > 0 AND КодМПС = @Id
+        """;
+
+    internal const string PersonSoapRail = """
+        DECLARE @pattern nvarchar(max);
+        IF @Code IS NULL AND @Fallback = 0
+        BEGIN
+            SET @pattern = LTRIM(RTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+                Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceRusLat(@Text)))));
+            WHILE CHARINDEX('  ', @pattern) > 0 SET @pattern = REPLACE(@pattern, '  ', ' ');
+            SET @pattern = REPLACE(' ' + @pattern, ' ', '% ') + '%';
+        END;
+        SELECT TOP (@Take) st.КодМПС AS Code, st.СтанцияЖД AS Station, rw.ЖелезнаяДорога AS Road
+        FROM dbo.СтанцииЖД st
+        INNER JOIN dbo.ЖелезныеДороги rw ON st.КодЖелезнойДороги = rw.КодЖелезнойДороги
+        WHERE @Actor > 0 AND (@RailWay = -1 OR st.КодЖелезнойДороги = @RailWay)
+          AND (@Limited = 0 OR st.КодМПС IN @Ids)
+          AND (@Fallback = 1 OR st.КодМПС = @Code OR (@Code IS NULL AND (' ' + st.СтанцияЖДRL) LIKE @pattern))
+        ORDER BY st.СтанцияЖД, rw.ЖелезнаяДорога, st.КодМПС
+        """;
+
+    internal const string PersonSoapUnion = """
+        SELECT COUNT(*) FROM ТаможенныйСоюз WHERE @Actor > 0 AND КодТерритории = @Id
+        """;
+
+    internal const string PersonSoapAddress = """
+        SELECT dbo.fn_Контакт(@АдресИндекс, @АдресОбласть, @АдресГород, '', @Адрес, @КодСтраны, 0)
+        WHERE @Actor > 0
+        """;
+
     // DS_person. Справочники фильтруют строки в контексте Windows текущего сотрудника.
     private const string PersonSoapFilters = """
         @Actor > 0
