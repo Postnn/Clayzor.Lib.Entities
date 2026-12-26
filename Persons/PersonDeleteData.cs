@@ -90,6 +90,8 @@ public static class PersonDeleteData
     {
         if (sourceId <= 0 || replacementId is <= 0) return (PersonDeleteStatus.Invalid, null);
         if (mode == PersonDeleteMode.Unspecified) return (PersonDeleteStatus.ModeRequired, null);
+        if (mode is not (PersonDeleteMode.WithReplacement or PersonDeleteMode.WithoutReplacement))
+            return (PersonDeleteStatus.Invalid, null);
         if (replacementId == sourceId) return (PersonDeleteStatus.SelfReplacement, null);
         if (mode == PersonDeleteMode.WithReplacement && replacementId is null ||
             mode == PersonDeleteMode.WithoutReplacement && replacementId is not null)
@@ -110,7 +112,7 @@ public static class PersonDeleteData
         CancellationToken cancellationToken = default)
     {
         if (!PersonDeleteWriteGate.IsAllowed(users)) return new(PersonDeleteStatus.GateBlocked);
-        if (confirmation is null || confirmation.Mode == PersonDeleteMode.Unspecified ||
+        if (confirmation is null || confirmation.Mode is not (PersonDeleteMode.WithReplacement or PersonDeleteMode.WithoutReplacement) ||
             confirmation.Mode == PersonDeleteMode.WithReplacement && confirmation.Replacement is null ||
             confirmation.Mode == PersonDeleteMode.WithoutReplacement && confirmation.Replacement is not null ||
             confirmation.Replacement?.PersonId == confirmation.Source.PersonId)
@@ -127,11 +129,15 @@ public static class PersonDeleteData
             (replacement is null || !Same(replacement, confirmation.Replacement!)))
             return new(PersonDeleteStatus.Conflict);
 
-        await users.RunDbAsync(DeleteProcedure, confirmation, connection => connection.ExecuteAsync(
-            new CommandDefinition(DeleteProcedure,
-                new { КодЛицаУдаляемого = confirmation.Source.PersonId,
-                    КодЛицаЗамещающего = replacementId ?? -1, Выполнить = 1 },
-                commandType: CommandType.StoredProcedure, cancellationToken: cancellationToken)));
+        await users.RunDbAsync(DeleteProcedure, confirmation, connection =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return connection.ExecuteAsync(
+                new CommandDefinition(DeleteProcedure,
+                    new { КодЛицаУдаляемого = confirmation.Source.PersonId,
+                        КодЛицаЗамещающего = replacementId ?? -1, Выполнить = 1 },
+                    commandType: CommandType.StoredProcedure, cancellationToken: cancellationToken));
+        });
         return new(PersonDeleteStatus.Ready, replacementId);
     }
 
