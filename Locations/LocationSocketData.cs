@@ -28,6 +28,9 @@ public sealed class LocationSocketDetails
 /// <summary>Ввод пользователя SocketForm.</summary>
 public sealed class LocationSocketDraft
 {
+    /// <summary>Независимый снимок скалярных значений для одной операции.</summary>
+    public LocationSocketDraft Snapshot() => (LocationSocketDraft)MemberwiseClone();
+
     /// <summary>Код розетки или 0 для новой записи.</summary>
     public int Id { get; set; }
     /// <summary>Текущее расположение.</summary>
@@ -77,6 +80,8 @@ public static class LocationSocketData
     public static async Task<int> SaveAsync(DbManager db, LocationSocketDetails? original,
         LocationSocketDraft draft, CancellationToken ct)
     {
+        // Проверка назначения и MOVE должны видеть один и тот же снимок.
+        draft = draft.Snapshot();
         var name = LocationSocketRules.NormalizeName(draft.Name);
         return await WriteAsync(db, async (connection, transaction, token) =>
         {
