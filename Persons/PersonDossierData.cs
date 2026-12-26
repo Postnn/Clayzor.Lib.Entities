@@ -70,7 +70,10 @@ public sealed record PersonDossierSectionData(PersonDossierSection Definition, I
 
 /// <summary>Согласованный снимок секций лица и его прав.</summary>
 public sealed record PersonDossierSnapshot(int PersonId, int DateOld, PersonAccessSnapshot Access,
-    IReadOnlyList<PersonDossierSectionData> Sections, bool Found = true);
+    IReadOnlyList<PersonDossierSectionData> Sections, bool Found = true)
+{
+    internal bool BusinessProject { get; init; }
+}
 
 /// <summary>Загружает секции досье без общего кэша пользователей.</summary>
 public static class PersonDossierData
@@ -86,7 +89,7 @@ public static class PersonDossierData
         int dateOld, int? sectionId = null, CancellationToken cancellationToken = default)
     {
         if (dateOld is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(dateOld));
-        var access = await PersonAccessData.ReadSnapshotAsync(persons, personId, cancellationToken);
+        var (access, project) = await PersonAccessData.ReadDossierAccessAsync(persons, personId, cancellationToken);
         if (access is null)
             return new(personId, dateOld, new(personId, PersonAccessLevel.None, false), [], false);
         if (access.Level == PersonAccessLevel.None) return new(personId, dateOld, access, []);
@@ -95,7 +98,7 @@ public static class PersonDossierData
             .Where(item => !sectionId.HasValue || item.Id == sectionId.Value)
             .OrderBy(item => item.Id is 5 or 6 ? item.Id + 4 : item.Id is > 6 and < 11 ? item.Id - 2 : item.Id)
             .ThenBy(item => item.Id).ToArray();
-        if (definitions.Length == 0) return new(personId, dateOld, access, []);
+        if (definitions.Length == 0) return new(personId, dateOld, access, []) { BusinessProject = project };
         var linkedTabs = new[] { (int)ПунктыМенюЛиц.Работники, (int)ПунктыМенюЛиц.Места_работы };
         var rows = (await persons.QueryRequiredStoredProcAsync<PersonDossierContextRow>(SQLQueries.SP_PersonDossierContext,
             new { КодЛица = personId, Версия = (byte)1, DateOld = (byte)dateOld },
@@ -105,6 +108,6 @@ public static class PersonDossierData
         return new(personId, dateOld, access, definitions.Select(definition => new PersonDossierSectionData(
             definition, rows.Where(row => row.TabId == definition.Id ||
                 definition.ViewName == "LinksEmpls" && linkedTabs.Contains(row.TabId)).ToArray(),
-            definition.ViewName == "Contacts" ? actual : null)).ToArray());
+            definition.ViewName == "Contacts" ? actual : null)).ToArray()) { BusinessProject = project };
     }
 }

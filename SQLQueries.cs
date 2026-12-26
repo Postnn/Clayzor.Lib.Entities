@@ -97,6 +97,15 @@ public static class SQLQueries
         WHERE @Actor > 0
         """;
 
+    // DS_Buh. Доступ к тексту и к отчёту проверяется отдельно.
+    internal const string PersonDebt = """
+        SELECT dbo.fn_ДебиторскаяЗадолженность(@PersonId) WHERE @Actor > 0
+        """;
+    internal const string PersonDebtReport = """
+        SELECT CASE WHEN @Actor > 0 AND EXISTS (SELECT 1 FROM vwДебиторскаяЗадолженность
+            WHERE КодЛицаКонтрагента = @PersonId) THEN 1 ELSE 0 END
+        """;
+
     // DS_person. Справочники фильтруют строки в контексте Windows текущего сотрудника.
     private const string PersonSoapFilters = """
         @Actor > 0
