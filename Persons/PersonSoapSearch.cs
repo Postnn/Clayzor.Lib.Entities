@@ -48,10 +48,13 @@ internal static class PersonSoapSearch
         });
     }
 
+    internal static Task<string> SearchAsync(DbManager persons, Employee actor, string text,
+        string parameters, CancellationToken token) =>
+        SearchAsync(persons, actor, text, Parse(parameters), token);
+
     internal static async Task<string> SearchAsync(DbManager persons, Employee actor, string text,
-        string parameters, CancellationToken token)
+        Dictionary<string, string> values, CancellationToken token)
     {
-        var values = Parse(parameters);
         text = text.Trim();
         var numeric = text.Length > 0 && text.All(char.IsAsciiDigit);
         var args = Filters(actor, !numeric && text.Length > 50 ? text[..50] : text, values);
@@ -112,10 +115,14 @@ internal static class PersonSoapSearch
         public int Id { get; set; }
     }
 
+    internal static Task<BankResult> BankAsync(DbManager persons, Employee actor, bool swift,
+        string text, string parameters, CancellationToken token) =>
+        BankAsync(persons, actor, swift, text, Parse(parameters), token);
+
     internal static async Task<BankResult> BankAsync(DbManager persons, Employee actor, bool swift,
-        string text, string parameters, CancellationToken token)
+        string text, Dictionary<string, string> values, CancellationToken token)
     {
-        var args = Filters(actor, text, Parse(parameters));
+        var args = Filters(actor, text, values);
         args.Add("Swift", swift);
         return (await persons.QueryRequiredAsync<BankResult>(SQLQueries.PersonSoapBank, args, token)).Single();
     }
@@ -130,11 +137,14 @@ internal static class PersonSoapSearch
         public string Road { get; set; } = "";
     }
 
+    internal static Task<string> RailAsync(DbManager persons, Employee actor, string text,
+        string parameters, CancellationToken token) =>
+        RailAsync(persons, actor, text, Parse(parameters), token);
+
     internal static async Task<string> RailAsync(DbManager persons, Employee actor, string text,
-        string parameters, CancellationToken token)
+        Dictionary<string, string> values, CancellationToken token)
     {
         if (actor.Id <= 0) throw new UnauthorizedAccessException();
-        var values = Parse(parameters);
         text = text.Trim();
         int? code = text.Any(char.IsAsciiDigit) ? Number(text) : null;
         var road = values.GetValueOrDefault("rwstationroad") is null or "" or "-1"
