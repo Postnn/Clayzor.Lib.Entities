@@ -92,6 +92,7 @@ public static class JuridicalPersonData
         return new(new JuridicalCardForSave
         {
             WhatDo = SaveAction.РедактироватьЛицо, КодЛица = row.PersonId, Кличка = row.Nickname,
+            OriginalBank = new(row.Bik, row.Swift, row.CorrespondentAccount, row.RkcBik),
             КодБизнесПроекта = row.BusinessProjectId, КодТерритории = row.TerritoryId,
             ГосОрганизация = row.IsStateOrganization ? 1 : 0, БИК = row.Bik, ИНН = row.Inn,
             ОГРН = row.Ogrn, ОКПО = row.Okpo, КорСчет = row.CorrespondentAccount, БИКРКЦ = row.RkcBik,

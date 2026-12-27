@@ -87,6 +87,7 @@ public static class NaturalPersonData
         if (!allowHistoricalWrites || cardId <= 0 || personId <= 0) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        cancellationToken.ThrowIfCancellationRequested();
         var affected = await persons.RunDbAsync(SQLQueries.BATCH_NaturalCardDelete, new { cardId, personId },
             connection => connection.ExecuteAsync(new CommandDefinition(SQLQueries.DELETE_NaturalCard,
                 new { CardId = cardId, PersonId = personId }, cancellationToken: cancellationToken)));

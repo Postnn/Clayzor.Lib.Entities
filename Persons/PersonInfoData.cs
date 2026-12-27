@@ -12,6 +12,19 @@ public sealed record PersonInfoContact(string Type, string Text, string PhoneNum
 public sealed record PersonInfo(int Id, string Name, bool HasLogotypes,
     string? EmployeeName, string? LastPassageReader, DateTime? LastPassageAt, IReadOnlyList<PersonInfoContact> Contacts);
 
+/// <summary>Последняя фотография лица с владельцем и версией.</summary>
+public sealed class PersonLogotype
+{
+    /// <summary>Код лица-владельца.</summary>
+    [Column("КодЛица")] public int PersonId { get; set; }
+    /// <summary>Код фотографии.</summary>
+    [Column("КодЛоготипаЛица")] public int PhotoId { get; set; }
+    /// <summary>Содержимое изображения.</summary>
+    [Column("Логотип")] public byte[] Bytes { get; set; } = [];
+    /// <summary>Дата сохранения фотографии.</summary>
+    [Column("ДатаСохранения")] public DateTime? ChangedAt { get; set; }
+}
+
 /// <summary>Читает краткие сведения лица после проверки уровня доступа.</summary>
 public static class PersonInfoData
 {
@@ -19,6 +32,7 @@ public static class PersonInfoData
     {
         DapperColumnMapper.RegisterColumnMap<PersonContactRow>();
         DapperColumnMapper.RegisterColumnMap<EmployeeContactRow>();
+        DapperColumnMapper.RegisterColumnMap<PersonLogotype>();
     }
 
     /// <summary>Возвращает сведения либо null при отсутствии лица или доступа.</summary>
@@ -84,6 +98,20 @@ public static class PersonInfoData
         if (access is null || access.Level == PersonAccessLevel.None) return null;
         return (await persons.QueryRequiredAsync<byte[]>(SQLQueries.SELECT_PersonInfoLogotype,
             new { PersonId = personId }, cancellationToken)).FirstOrDefault();
+    }
+
+    /// <summary>Возвращает последнюю фотографию по пересечению лица и phId после проверки владельца.</summary>
+    public static async Task<PersonLogotype?> ReadLogotypeEntryAsync(DbManager persons, int? personId, int? photoId,
+        CancellationToken cancellationToken = default)
+    {
+        if (personId is <= 0 || photoId is <= 0 || personId is null && photoId is null) return null;
+        var ownerId = personId ?? (await persons.QueryRequiredAsync<int>(SQLQueries.SELECT_PersonLogotypeOwner,
+            new { PhotoId = photoId }, cancellationToken)).SingleOrDefault();
+        if (ownerId <= 0) return null;
+        var access = await PersonAccessData.ReadSnapshotAsync(persons, ownerId, cancellationToken);
+        if (access is null || access.Level == PersonAccessLevel.None) return null;
+        return (await persons.QueryRequiredAsync<PersonLogotype>(SQLQueries.SELECT_PersonLogotypeEntry,
+            new { PersonId = ownerId, PhotoId = photoId }, cancellationToken)).FirstOrDefault();
     }
 
     private static string PersonPhone(PersonContactRow row) => row.ContactType is >= 20 and <= 39 &&

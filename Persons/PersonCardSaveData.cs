@@ -118,7 +118,7 @@ public static class PersonCardSaveData
         System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
         PersonCardForSave request, Employee currentUser, PersonSaveConfirmation? confirmation,
         bool requisitesOperation, CancellationToken cancellationToken, int minimumAccessLevel = 2,
-        bool? expectedVerified = null, bool allowHistoricalWrites = false, bool refreshPersonFields = false)
+        bool? expectedVerified = null, bool allowHistoricalWrites = false, bool refreshPersonFields = false, string? context = null)
     {
         if (!allowHistoricalWrites && request is IndividualCardForSave &&
             request.WhatDo is SaveAction.СоздатьКарточку or SaveAction.РедактироватьКарточку) return Denied();
@@ -129,6 +129,9 @@ public static class PersonCardSaveData
             : (access = await HasWriteAccessAsync(connection, transaction, request, currentUser, cancellationToken, minimumAccessLevel, expectedVerified)) is not null;
         if (!writeGranted || confirmation is not null && !ValidConfirmation(confirmation, request, currentUser, writeGranted))
             return Denied();
+        if (request is JuridicalCardForSave { OriginalBank: { } bank } && access is not null &&
+            bank != new JuridicalCardForSave.BankSnapshot(access.Bik, access.Swift, access.CorrespondentAccount, access.RkcBik))
+            return new(PersonSaveStatus.Conflict, 0, [], "Bank");
         if (refreshPersonFields && request.WhatDo == SaveAction.РедактироватьЛицо && access is not null)
         {
             request.Кличка = access.Nickname;
@@ -142,6 +145,16 @@ public static class PersonCardSaveData
             request.Проверено = access.Verified;
             request.КодБизнесПроекта = access.BusinessProjectId;
         }
+        string Bind(IReadOnlyList<PersonSaveIssue> rows) => PersonDuplicatePolicy.Snapshot([
+            currentUser.Id.ToString(), request.GetType().Name, requisitesOperation.ToString(), context,
+            System.Text.Json.JsonSerializer.Serialize(request, request.GetType()),
+            System.Text.Json.JsonSerializer.Serialize(rows)]);
+        if (confirmation is not null)
+        {
+            var key = Bind(confirmation.Issues);
+            if (confirmation.Issues.Count == 0 || confirmation.Issues.Any(x => x.CommandSnapshot != key))
+                return Denied();
+        }
         var check = PersonCardSavePolicy.Check(request, currentUser, writeGranted, confirmation, requisitesOperation);
         var parameters = Parameters(request, check);
         var procedure = request is IndividualCardForSave
@@ -149,7 +162,17 @@ public static class PersonCardSaveData
         var issues = (await connection.QueryAsync<PersonSaveIssue>(new CommandDefinition(procedure, parameters,
             transaction, commandType: CommandType.StoredProcedure, cancellationToken: cancellationToken))).ToArray();
         var newId = parameters.Get<int>("NewID");
-        if (issues.Length > 0) return new(PersonSaveStatus.Issues, 0, issues, "Card");
+        if (issues.Length > 0)
+        {
+            var key = Bind(issues);
+            foreach (var issue in issues)
+            {
+                issue.ContextSnapshot = context;
+                issue.CommandSnapshot = key;
+                issue.Action = request.WhatDo;
+            }
+            return new(PersonSaveStatus.Issues, 0, issues, "Card");
+        }
         if (newId <= 0 || request.WhatDo != SaveAction.СоздатьЛицо && newId != request.КодЛица)
             return new(PersonSaveStatus.InvalidResult, 0, [], "Card");
         return new(PersonSaveStatus.Saved, newId, [], "Card");
@@ -225,5 +248,9 @@ public static class PersonCardSaveData
         public string? Okpo { get; set; }
         public DateTime? Birthday { get; set; }
         public string? Comment { get; set; }
+        public string? Bik { get; set; }
+        public string? Swift { get; set; }
+        public string? CorrespondentAccount { get; set; }
+        public string? RkcBik { get; set; }
     }
 }

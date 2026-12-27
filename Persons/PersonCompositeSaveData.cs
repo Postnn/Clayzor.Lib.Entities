@@ -45,6 +45,15 @@ public static class PersonCompositeSaveData
         if (!ValidRequest(request)) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        if (request.Card.WhatDo == SaveAction.СоздатьЛицо && request.ResponsibleEmployees is { } assignment)
+        {
+            var ids = assignment.DesiredIds?.ToArray();
+            if (assignment.ExpectedIds is not { Count: 0 } || ids is not { Length: > 0 } ||
+                ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length ||
+                !PersonAccessPolicy.CanAssignOnCreate(currentUser) && (ids.Length != 1 || ids[0] != currentUser.Id))
+                return new(PersonSaveStatus.Denied, 0, [], "ResponsibleEmployees");
+            request = request with { ResponsibleEmployees = assignment with { ExpectedIds = [], DesiredIds = ids } };
+        }
         return await persons.RunDbAsync<PersonSaveOperationResult>(SQLQueries.BATCH_PersonCardSave, request,
             async connection =>
             {
@@ -53,17 +62,28 @@ public static class PersonCompositeSaveData
                 try
                 {
                     var personId = request.Card.КодЛица;
+                    var context = PersonDuplicatePolicy.Snapshot([System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        request.UpdatePersonFirst, request.EmployerId, request.ResponsibleEmployees, request.Types,
+                        Card = (object)request.Card, request.RequisitesOperation, Actor = currentUser.Id
+                    })]);
+                    if (request.Confirmation is { } consent && (consent.Issues.Count == 0 ||
+                        consent.Issues.Any(x => x.ContextSnapshot != context ||
+                            x.Action != request.Card.WhatDo && !(request.UpdatePersonFirst && x.Action == SaveAction.РедактироватьЛицо))))
+                        return Rollback(transaction, Failure(false, "Card"), ref rollbackAttempted);
+                    PersonSaveConfirmation? For(SaveAction action) =>
+                        request.Confirmation?.Issues.FirstOrDefault()?.Action == action ? request.Confirmation : null;
                     if (request.UpdatePersonFirst)
                     {
                         var person = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
                             request.Card.WithAction(SaveAction.РедактироватьЛицо), currentUser,
-                            request.Confirmation, false, cancellationToken, allowHistoricalWrites: allowHistoricalWrites,
-                            refreshPersonFields: true);
+                            For(SaveAction.РедактироватьЛицо), false, cancellationToken, allowHistoricalWrites: allowHistoricalWrites,
+                            refreshPersonFields: true, context: context);
                         if (person.Status != PersonSaveStatus.Saved) return Rollback(transaction, person, ref rollbackAttempted);
                     }
                     var card = await PersonCardSaveData.SaveInTransactionAsync(connection, transaction,
-                        request.Card, currentUser, request.Confirmation, request.RequisitesOperation, cancellationToken,
-                        allowHistoricalWrites: allowHistoricalWrites);
+                        request.Card, currentUser, For(request.Card.WhatDo), request.RequisitesOperation, cancellationToken,
+                        allowHistoricalWrites: allowHistoricalWrites, context: context);
                     if (card.Status != PersonSaveStatus.Saved) return Rollback(transaction, card, ref rollbackAttempted);
                     personId = card.NewId;
 

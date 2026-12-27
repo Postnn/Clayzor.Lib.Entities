@@ -8,6 +8,156 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // DS_person. Сохраняем размер выходного varchar(50) из GetCaption.
+    internal const string PersonSoapCaption = """
+        SELECT CONVERT(varchar(50), Кличка) AS Value
+        FROM Справочники.dbo.vwЛица
+        WHERE КодЛица = @Id AND @Actor > 0
+        """;
+
+    // DS_doc. Результат принадлежит текущему контексту документов.
+    internal const string PersonSoapDocument = """
+        SELECT TOP (2) CONVERT(varchar(12), КодЛица) AS Value
+        FROM vwНастройки WHERE @Actor > 0
+        """;
+
+    // DS_person. GetFullName требует действующей карточки, GetInfo сохраняет строку самого лица.
+    internal const string PersonSoapFullName = """
+        SELECT TOP (2) ISNULL(ISNULL(NULLIF(j.КраткоеНазваниеРус,''),j.КраткоеНазваниеЛат),p.Кличка) AS FullName
+        FROM Справочники.dbo.vwЛица p
+        LEFT JOIN Справочники.dbo.vwКарточкиЮрЛиц j ON p.КодЛица = j.КодЛица
+        LEFT JOIN Справочники.dbo.vwКарточкиФизЛиц n ON p.КодЛица = n.КодЛица
+        WHERE @Actor > 0 AND p.КодЛица = @Id
+          AND ((j.От <= @Day AND j.До > @Day) OR (n.От <= @Day AND n.До > @Day))
+        """;
+
+    internal const string PersonSoapType = """
+        SELECT ISNULL(CONVERT(int,ТипЛица),-1) FROM Справочники.dbo.vwЛица
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapInn = """
+        SELECT CONVERT(varchar(50),ISNULL(ИНН,'-1')) FROM Справочники.dbo.vwЛица
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapInfo = """
+        SELECT TOP (2) ISNULL(ISNULL(NULLIF(j.КраткоеНазваниеРус,''),j.КраткоеНазваниеЛат),p.Кличка) AS FullName,
+            p.ИНН AS Inn, p.КорСчет AS CorAccount, p.БИК AS Bik,
+            CONVERT(varchar(20),ISNULL(p.КодБизнесПроекта,'')) AS BProject,
+            ISNULL(CASE WHEN p.ТипЛица = 1 THEN j.КПП ELSE n.КПП END,'') AS Kpp,
+            ISNULL(CASE WHEN p.ТипЛица = 1 THEN ISNULL(NULLIF(j.АдресЮридический,''),j.АдресЮридическийЛат)
+                ELSE ISNULL(NULLIF(n.АдресЮридический,''),n.АдресЮридическийЛат) END,'') AS JAddress
+        FROM Справочники.dbo.vwЛица p
+        LEFT JOIN Справочники.dbo.vwКарточкиЮрЛиц j ON p.КодЛица = j.КодЛица AND j.От <= @Day AND j.До > @Day
+        LEFT JOIN Справочники.dbo.vwКарточкиФизЛиц n ON p.КодЛица = n.КодЛица AND n.От <= @Day AND n.До > @Day
+        WHERE @Actor > 0 AND p.КодЛица = @Id
+        """;
+
+    internal const string PersonSoapContacts = """
+        SELECT КодТипаКонтакта AS Kind, Контакт AS Value FROM vwКонтакты
+        WHERE @Actor > 0 AND КодЛица = @Id
+        """;
+
+    internal const string PersonSoapContactTypes = """
+        SELECT КодТипаКонтакта AS Kind, ТипКонтакта AS Value FROM Справочники.dbo.ТипыКонтактов
+        WHERE @Actor > 0
+        """;
+
+    internal const string PersonSoapRailCaption = """
+        SELECT CONVERT(varchar(60), CASE WHEN @Formatted = 1
+            THEN СтанцияЖД + '(' + REPLACE(STR(КодМПС,6),' ','0') + ')' ELSE СтанцияЖД END)
+        FROM Справочники.dbo.СтанцииЖД WHERE @Actor > 0 AND КодМПС = @Id
+        """;
+
+    internal const string PersonSoapRail = """
+        DECLARE @pattern nvarchar(max);
+        IF @Code IS NULL AND @Fallback = 0
+        BEGIN
+            SET @pattern = LTRIM(RTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+                Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceRusLat(@Text)))));
+            WHILE CHARINDEX('  ', @pattern) > 0 SET @pattern = REPLACE(@pattern, '  ', ' ');
+            SET @pattern = REPLACE(' ' + @pattern, ' ', '% ') + '%';
+        END;
+        SELECT TOP (@Take) st.КодМПС AS Code, st.СтанцияЖД AS Station, rw.ЖелезнаяДорога AS Road
+        FROM dbo.СтанцииЖД st
+        INNER JOIN dbo.ЖелезныеДороги rw ON st.КодЖелезнойДороги = rw.КодЖелезнойДороги
+        WHERE @Actor > 0 AND (@RailWay = -1 OR st.КодЖелезнойДороги = @RailWay)
+          AND (@Limited = 0 OR st.КодМПС IN @Ids)
+          AND (@Fallback = 1 OR st.КодМПС = @Code OR (@Code IS NULL AND (' ' + st.СтанцияЖДRL) LIKE @pattern))
+        ORDER BY st.СтанцияЖД, rw.ЖелезнаяДорога, st.КодМПС
+        """;
+
+    internal const string PersonSoapUnion = """
+        SELECT COUNT(*) FROM ТаможенныйСоюз WHERE @Actor > 0 AND КодТерритории = @Id
+        """;
+
+    internal const string PersonSoapAddress = """
+        SELECT dbo.fn_Контакт(@АдресИндекс, @АдресОбласть, @АдресГород, '', @Адрес, @КодСтраны, 0)
+        WHERE @Actor > 0
+        """;
+
+    // DS_Buh. Доступ к тексту и к отчёту проверяется отдельно.
+    internal const string PersonDebt = """
+        SELECT dbo.fn_ДебиторскаяЗадолженность(@PersonId) WHERE @Actor > 0
+        """;
+    internal const string PersonDebtReport = """
+        SELECT CASE WHEN @Actor > 0 AND EXISTS (SELECT 1 FROM vwДебиторскаяЗадолженность
+            WHERE КодЛицаКонтрагента = @PersonId) THEN 1 ELSE 0 END
+        """;
+
+    // DS_person. Справочники фильтруют строки в контексте Windows текущего сотрудника.
+    private const string PersonSoapFilters = """
+        @Actor > 0
+        AND (@Kind IS NULL OR p.ТипЛица = @Kind)
+        AND (@Verified IS NULL OR p.Проверено = @Verified)
+        AND (@Project = 0 OR p.КодБизнесПроекта IS NOT NULL)
+        AND (@Excluded IS NULL OR p.КодЛица <> @Excluded)
+        """;
+
+    internal const string PersonSoapSearch = """
+        DECLARE @pattern nvarchar(max);
+        IF @Numeric = 0
+        BEGIN
+            SET @pattern = LTRIM(RTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+                Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceRusLat(@Text)))));
+            WHILE CHARINDEX('  ', @pattern) > 0 SET @pattern = REPLACE(@pattern, '  ', ' ');
+            SET @pattern = REPLACE(' ' + @pattern, ' ', '% ') + '%';
+        END;
+        SELECT TOP (@Take) p.КодЛица, p.Кличка, p.ИНН
+        FROM Справочники.dbo.vwЛица p
+        WHERE
+        """ + " " + PersonSoapFilters + """
+
+        AND ((@Numeric = 1 AND (p.ИНН LIKE @Text + '%' OR p.КодЛица = @Code))
+             OR (@Numeric = 0 AND (' ' + p.КличкаRL) LIKE @pattern))
+        AND (@Area IS NULL OR ISNULL(p.КодТерритории, 0) = @Area)
+        AND (@UnionOnly = 0 OR EXISTS (SELECT 1 FROM Справочники.dbo.ТаможенныйСоюз u
+            WHERE u.КодТерритории = p.КодТерритории))
+        AND (@ValidAt IS NULL OR EXISTS (SELECT 1 FROM Справочники.dbo.vwКарточкиЮрЛиц j
+            WHERE j.КодЛица = p.КодЛица AND j.От <= @ValidAt AND j.До > @ValidAt)
+            OR EXISTS (SELECT 1 FROM Справочники.dbo.vwКарточкиФизЛиц n
+            WHERE n.КодЛица = p.КодЛица AND n.От <= @ValidAt AND n.До > @ValidAt))
+        AND (@Link IS NULL OR (@Direction IN (0, 1) AND EXISTS (
+            SELECT 1 FROM Справочники.dbo.vwСвязиЛиц l WHERE l.КодЛицаРодителя = @Link
+            AND l.КодЛицаПотомка = p.КодЛица AND (@Relation IS NULL OR l.КодТипаСвязиЛиц = @Relation)))
+            OR (@Direction IN (0, 2) AND EXISTS (
+            SELECT 1 FROM Справочники.dbo.vwСвязиЛиц l WHERE l.КодЛицаПотомка = @Link
+            AND l.КодЛицаРодителя = p.КодЛица AND (@Relation IS NULL OR l.КодТипаСвязиЛиц = @Relation))))
+        AND (@Limited = 0 OR p.КодЛица IN @Ids)
+        ORDER BY p.Кличка, p.КодЛица
+        """;
+
+    internal const string PersonSoapBank = """
+        DECLARE @prefix nvarchar(max);
+        SET @prefix = RTRIM(LTRIM(Инвентаризация.dbo.fn_ReplaceKeySymbols(
+            Инвентаризация.dbo.fn_SplitWords(@Text)))) + '%';
+        SELECT COUNT(*) AS Matches, CASE WHEN COUNT(*) = 1 THEN MIN(p.КодЛица) ELSE 0 END AS Id
+        FROM Справочники.dbo.vwЛица p
+        WHERE ((@Swift = 1 AND p.SWIFT LIKE @prefix) OR (@Swift = 0 AND p.БИК LIKE @prefix))
+        AND
+        """ + " " + PersonSoapFilters;
+
     // DS_person. Общая видимость для четырёх операций. Только первые две подписи ограничены varchar(100).
     internal const string StoreSoapRead="""
         SELECT s.КодХранителя StoreKeeper,s.КодРаспорядителя StoreManager,
@@ -983,7 +1133,8 @@ public static class SQLQueries
                p.ОГРН AS Ogrn, -- актуальный ОГРН
                p.ОКПО AS Okpo, -- актуальный ОКПО
                p.ДатаРождения AS Birthday, -- актуальная дата рождения
-               p.Примечание AS Comment -- актуальное примечание
+               p.Примечание AS Comment, -- актуальное примечание
+               p.БИК AS Bik, p.SWIFT AS Swift, p.КорСчет AS CorrespondentAccount, p.БИКРКЦ AS RkcBik
         FROM dbo.vwЛица p WITH (UPDLOCK,HOLDLOCK)
         WHERE p.КодЛица = @PersonId
           AND (@CardId=0 OR EXISTS (SELECT 1 FROM dbo.vwКарточкиФизЛиц c
@@ -1592,6 +1743,15 @@ public static class SQLQueries
         """;
 
     /// <summary>F05. Фильтр WorkPlace=-1 не ограничивает тип расположения.</summary>
+    internal const string SELECT_PersonWorkplaceLocations = """
+        SELECT TOP (@Take) КодРасположения, РасположениеPath1
+        FROM dbo.vwРасположения
+        WHERE РабочееМесто = 1 AND Закрыто = 0 AND (@Id IS NULL OR КодРасположения=@Id)
+          AND (@Search='' OR РасположениеPath1 LIKE '%'+@Search+'%' OR Расположение LIKE '%'+@Search+'%')
+        ORDER BY L, КодРасположения
+        """;
+
+    /// <summary>Открытые расположения для назначения из Users.</summary>
     public const string SELECT_EmployeeLocations = """
         SELECT TOP (@LimitPlusOne) КодРасположения, РасположениеPath1
         FROM dbo.vwРасположения WHERE Закрыто=0 AND
@@ -1639,6 +1799,8 @@ public static class SQLQueries
         SELECT CASE WHEN EXISTS (
             SELECT 1 FROM dbo.Сотрудники target
             WHERE target.КодСотрудника=@EmployeeId
+              AND (@FromPersons=0 OR (ISNULL(target.Состояние,-1)<>3
+                  AND NOT (target.КодОбщегоСотрудника IS NULL AND ISNULL(target.Состояние,-1)=0 AND target.КодЛица IS NULL)))
               AND EXISTS (SELECT 1 FROM dbo.fn_ТекущиеРоли() r
                   WHERE r.КодРоли IN (31,43,32)
                     AND (r.КодЛица=0 OR r.КодЛица IN
@@ -1655,6 +1817,9 @@ public static class SQLQueries
 
         """ + WorkplaceSnapshot + """
         IF @state IS NULL OR @state=N'' OR CONVERT(varbinary(max),@state)<>CONVERT(varbinary(max),@Expected)
+          OR (@FromPersons=1 AND NOT EXISTS (SELECT 1 FROM dbo.Сотрудники s WITH (HOLDLOCK)
+              WHERE s.КодСотрудника=@EmployeeId AND ISNULL(s.Состояние,-1)<>3
+                AND NOT (s.КодОбщегоСотрудника IS NULL AND ISNULL(s.Состояние,-1)=0 AND s.КодЛица IS NULL)))
           OR NOT EXISTS(SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@ActorId AND SID=SUSER_SID() AND SUSER_SNAME()=@Login)
           OR NOT EXISTS(SELECT 1 FROM dbo.Сотрудники target WHERE target.КодСотрудника=@EmployeeId
               AND EXISTS(SELECT 1 FROM dbo.fn_ТекущиеРоли() r WHERE r.КодРоли IN (31,43,32)
@@ -1772,13 +1937,37 @@ public static class SQLQueries
         WHERE КодЗамещенияСотрудников=@Id AND КодСотрудникаЗамещаемого=@EmployeeId AND Изменено=@ChangedAt
         SELECT @@ROWCOUNT
         """;
+    // INSTEAD OF INSERT создаёт строку внутри триггера. Сначала исключаем уже существующую
+    // пару на этот период, затем читаем единственный ключ под той же блокировкой.
     internal const string INSERT_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
-        DECLARE @created TABLE (Id int)
-        INSERT dbo.ЗамещенияСотрудников
-            (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
-        OUTPUT INSERTED.КодЗамещенияСотрудников INTO @created
-        VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
-        SELECT Id FROM @created
+        SET XACT_ABORT ON
+        DECLARE @NewId int
+        BEGIN TRY
+            BEGIN TRANSACTION
+            IF EXISTS (SELECT 1 FROM dbo.ЗамещенияСотрудников WITH (UPDLOCK,HOLDLOCK)
+                WHERE КодСотрудникаЗамещаемого=@EmployeeId AND КодСотрудникаЗамещающего=@DeputyId
+                  AND От=@StartDate AND До=@ReturnDate)
+            BEGIN
+                ROLLBACK TRANSACTION
+                SELECT 0
+                RETURN
+            END
+            INSERT dbo.ЗамещенияСотрудников
+                (От,До,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,КодДокумента,Примечания)
+            VALUES (@StartDate,@ReturnDate,@EmployeeId,@DeputyId,@DocumentId,@Notes)
+            SELECT @NewId=CASE WHEN COUNT(*)=1 THEN MIN(КодЗамещенияСотрудников) END
+            FROM dbo.ЗамещенияСотрудников
+            WHERE КодСотрудникаЗамещаемого=@EmployeeId AND КодСотрудникаЗамещающего=@DeputyId
+              AND От=@StartDate AND До=@ReturnDate AND КодДокумента=@DocumentId
+            IF ISNULL(@NewId,0)>0 COMMIT TRANSACTION ELSE ROLLBACK TRANSACTION
+            SELECT ISNULL(@NewId,0)
+        END TRY
+        BEGIN CATCH
+            IF XACT_STATE()<>0 ROLLBACK TRANSACTION
+            DECLARE @Failure nvarchar(2048)
+            SET @Failure=ERROR_MESSAGE()
+            RAISERROR(N'%s',16,1,@Failure)
+        END CATCH
         """;
     internal const string UPDATE_EmployeeReplacement = ReplacementGuard + DeputyGuard + """
         UPDATE dbo.ЗамещенияСотрудников SET От=@StartDate, До=@ReturnDate,
@@ -2884,8 +3073,10 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Допустимые сотрудники по Инвентаризации, без принятия несуществующих ID.</summary>
     internal const string SELECT_ResponsibleEmployeesAllowed = """
         SELECT e.КодСотрудника -- существующий сотрудник
-        FROM Инвентаризация.dbo.Сотрудники e
-        WHERE e.КодСотрудника IN @Desired
+        FROM dbo.vwЛица p
+        CROSS JOIN Инвентаризация.dbo.Сотрудники e
+        WHERE p.КодЛица = @PersonId AND dbo.fn_Лица_УровеньДоступа(p.КодЛица) >= 2
+          AND e.КодСотрудника IN @Desired
         """;
 
     /// <summary>Удаление только одной явно снятой пары.</summary>
@@ -2956,6 +3147,11 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     internal const string INSERT_ContactActual = """
         INSERT dbo.КонтактыАктуальность (КодЛица,Изменил,Изменено)
         SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
+        WHERE EXISTS (
+            SELECT 1 FROM dbo.vwКонтакты c
+            LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц AND l.КодТипаСвязиЛиц=1
+            WHERE c.КодЛица=@PersonId OR l.КодЛицаРодителя=@PersonId OR l.КодЛицаПотомка=@PersonId
+        )
         """;
 
     /// <summary>Доступное физлицо для Natural. Параметр: PersonId.</summary>
@@ -3102,6 +3298,17 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     /// <summary>Поиск связей для DBSelect с направлением, типами, IDs, StartFrom и Limit+1.</summary>
     internal const string SELECT_PersonLinkLookup = """
         DECLARE @TypeIdsXmlValue xml=@TypeIdsXml;
+        DECLARE @Words TABLE (Pattern nvarchar(max));
+        DECLARE @Rest nvarchar(max), @End int;
+        SET @Rest = LTRIM(RTRIM(Инвентаризация.dbo.fn_SplitWords(Инвентаризация.dbo.fn_ReplaceKeySymbols(@Search))));
+        WHILE LEN(@Rest) > 0
+        BEGIN
+            SET @End = CHARINDEX(' ', @Rest + ' ');
+            INSERT INTO @Words (Pattern)
+                SELECT CASE WHEN @StartsWith = 1 THEN N'% ' ELSE N'%' END
+                       + Инвентаризация.dbo.fn_ReplaceRusLat(LEFT(@Rest, @End - 1)) + N'%';
+            SET @Rest = LTRIM(SUBSTRING(@Rest, @End + 1, LEN(@Rest)));
+        END;
         WITH ranked AS (
             SELECT l.КодСвязиЛиц AS Id, l.КодТипаСвязиЛиц AS TypeId,
                    l.КодЛицаРодителя AS ParentId, l.КодЛицаПотомка AS ChildId,
@@ -3115,7 +3322,9 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
               AND (@ChildId=0 OR l.КодЛицаПотомка=@ChildId)
               AND (NOT EXISTS (SELECT 1 FROM @TypeIdsXmlValue.nodes('/r/p') AS ids(x))
                    OR l.КодТипаСвязиЛиц IN (SELECT x.value('@id','int') FROM @TypeIdsXmlValue.nodes('/r/p') AS ids(x)))
-              AND (@Search='' OR p.Кличка LIKE @Pattern OR c.Кличка LIKE @Pattern)
+              AND NOT EXISTS (SELECT 1 FROM @Words w
+                  WHERE NOT (N' ' + ISNULL(p.КличкаRL, '') LIKE w.Pattern
+                          OR N' ' + ISNULL(c.КличкаRL, '') LIKE w.Pattern))
         )
         SELECT TOP (@LimitPlusOne) Id,TypeId,ParentId,ChildId,ParentName,ChildName
         FROM ranked WHERE RowNumber>=@StartFrom ORDER BY RowNumber
@@ -3176,6 +3385,16 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         ORDER BY КодТипаКонтакта
         """;
 
+    // Порог определяется видом и проверенностью фактического владельца, без sectionId из URL.
+    private const string ContactSectionGranted = """
+        (SELECT COUNT(*) FROM dbo.ПунктыМенюЛиц m
+         WHERE m.ТипЛица=owner.ТипЛица AND m.ПунктДосье IS NOT NULL AND m.Представление='Contacts')=1
+        AND EXISTS (SELECT 1 FROM dbo.ПунктыМенюЛиц m
+            WHERE m.ТипЛица=owner.ТипЛица AND m.ПунктДосье IS NOT NULL AND m.Представление='Contacts'
+              AND dbo.fn_Лица_УровеньДоступа(owner.КодЛица)>=
+                  CASE WHEN owner.Проверено=1 THEN m.MinДоступ_Проверено ELSE m.MinДоступ_НеПроверено END)
+        """;
+
     /// <summary>Контакт с владельцем в разрешённом контексте: прямой контакт — само лицо, связь типа 1 — сторона контекста.</summary>
     internal const string SELECT_PersonContact = """
         SELECT c.КодКонтакта AS Id, c.КодЛица AS PersonId, c.КодСвязиЛиц AS PersonLinkId,
@@ -3188,13 +3407,21 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                c.Примечание AS Comment, c.Изменил AS ChangedBy, c.Изменено AS ChangedAt,
                owner.КодЛица AS OwnerPersonId,
                owner.ТипЛица AS OwnerPersonType,
-               dbo.fn_Лица_УровеньДоступа(owner.КодЛица) AS AccessLevel
+               dbo.fn_Лица_УровеньДоступа(owner.КодЛица) AS AccessLevel,
+               CAST(CASE WHEN
+        """ + ContactSectionGranted + """
+               THEN 1 ELSE 0 END AS bit) AS SectionGranted
         FROM dbo.vwКонтакты c
         LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц AND l.КодТипаСвязиЛиц=1
         INNER JOIN dbo.vwЛица owner ON owner.КодЛица=CASE WHEN c.КодЛица IS NOT NULL THEN c.КодЛица
-                    WHEN @ContextPersonId=l.КодЛицаРодителя THEN l.КодЛицаРодителя ELSE l.КодЛицаПотомка END
+                    WHEN @ContextPersonId=0 THEN l.КодЛицаРодителя
+                    WHEN @ContextPersonId=l.КодЛицаРодителя THEN l.КодЛицаРодителя
+                    WHEN @ContextPersonId=l.КодЛицаПотомка THEN l.КодЛицаПотомка END
         WHERE c.КодКонтакта=@Id
-          AND (c.КодЛица IS NOT NULL OR l.КодСвязиЛиц IS NOT NULL)
+          AND ((c.КодЛица IS NOT NULL AND c.КодСвязиЛиц IS NULL) OR
+               (c.КодЛица IS NULL AND l.КодСвязиЛиц IS NOT NULL
+                AND l.КодЛицаРодителя>0 AND l.КодЛицаПотомка>0 AND l.КодЛицаРодителя<>l.КодЛицаПотомка
+                AND (@ContextPersonId<>0 OR owner.ТипЛица=1)))
           AND (@ContextPersonId=0 OR c.КодЛица=@ContextPersonId
                OR (l.КодЛицаПотомка=@ContextPersonId AND owner.ТипЛица=2)
                OR (l.КодЛицаРодителя=@ContextPersonId AND owner.ТипЛица=1))
@@ -3233,45 +3460,40 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
             ТелефонНомер=@PhoneNumber,ТелефонДоп=@PhoneNumberAdd,
             ДругойКонтакт=@OtherContact,Примечание=@Comment,Изменил=@CurrentEmployeeId,Изменено=GETUTCDATE()
         FROM dbo.vwКонтакты c
+        INNER JOIN dbo.vwЛица owner ON owner.КодЛица=@ContextPersonId AND owner.ТипЛица=@OwnerType
         WHERE c.КодКонтакта=@Id
-          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId
-                AND (dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2 OR dbo.fn_Лица_УровеньДоступа(c.КодЛица)=1
-                    AND c.Изменил=@CurrentEmployeeId))
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId)
             OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND (dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2
-                    OR dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)=1
-                      AND c.Изменил=@CurrentEmployeeId))))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
+          AND ((dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=2 AND
+        """ + ContactSectionGranted + """
+               ) OR (dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=1 AND c.Изменил=@CurrentEmployeeId))
           AND ((@OriginalChangedAt IS NULL AND c.Изменено IS NULL) OR c.Изменено=@OriginalChangedAt)
-          AND ((@PersonLinkId IS NULL AND @PersonId=@ContextPersonId
-                    AND (dbo.fn_Лица_УровеньДоступа(@PersonId)>=2 OR dbo.fn_Лица_УровеньДоступа(@PersonId)=1
-                        AND c.Изменил=@CurrentEmployeeId))
+          AND ((@PersonLinkId IS NULL AND @PersonId=@ContextPersonId)
             OR (@PersonId IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=@PersonLinkId AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND (dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2
-                    OR dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)=1
-                      AND c.Изменил=@CurrentEmployeeId))))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
         """;
 
     /// <summary>Удаление конкретной строки контакта с повторной проверкой владельца.</summary>
     internal const string DELETE_PersonContact = """
-        DELETE c FROM dbo.vwКонтакты c
+        DELETE c
+        FROM dbo.vwКонтакты c
+        INNER JOIN dbo.vwЛица owner ON owner.КодЛица=@ContextPersonId AND owner.ТипЛица=@OwnerType
         WHERE c.КодКонтакта=@Id
-          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId AND dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2)
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId)
             OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2)))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
+          AND dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=2 AND
+        """ + ContactSectionGranted + """
           AND ((@OriginalChangedAt IS NULL AND c.Изменено IS NULL) OR c.Изменено=@OriginalChangedAt)
         """;
 
@@ -3442,6 +3664,78 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         FROM dbo.ЛоготипыЛиц
         WHERE КодЛица = @PersonId
         ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Владелец фотографии по phId до чтения содержимого. Параметр: PhotoId.</summary>
+    internal const string SELECT_PersonLogotypeOwner = """
+        SELECT TOP (1) КодЛица AS PersonId
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛоготипаЛица = @PhotoId
+        ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Последний логотип с владельцем и датой. Параметры: PersonId, PhotoId.</summary>
+    internal const string SELECT_PersonLogotypeEntry = """
+        SELECT TOP (1) КодЛица AS PersonId, -- владелец изображения
+               КодЛоготипаЛица AS PhotoId, -- идентификатор фотографии
+               Логотип AS Bytes, -- содержимое изображения
+               ДатаСохранения AS ChangedAt -- версия изображения
+        FROM dbo.ЛоготипыЛиц
+        WHERE КодЛица = @PersonId
+          AND (@PhotoId IS NULL OR КодЛоготипаЛица = @PhotoId)
+        ORDER BY ДатаСохранения DESC
+        """;
+
+    /// <summary>Сотрудник для сравнения с физлицом. Параметр: EmployeeId.</summary>
+    internal const string SELECT_PersonEmployeeComparison = """
+        SELECT КодСотрудника AS EmployeeId, -- идентификатор сотрудника
+               Сотрудник AS FullName, -- полное имя для псевдонима
+               Фамилия AS LastName, -- фамилия
+               Имя AS FirstName, -- имя
+               Отчество AS MiddleName, -- отчество
+               Пол AS Gender, -- пол
+               КодЛица AS PersonId -- связь с физлицом
+        FROM dbo.Сотрудники
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
+    /// <summary>Действующая карточка физлица для сравнения. Параметр: PersonId.</summary>
+    internal const string SELECT_PersonEmployeeCurrentCard = """
+        SELECT TOP (1) ФамилияРус AS LastName, -- фамилия карточки
+               ИмяРус AS FirstName, -- имя карточки
+               ОтчествоРус AS MiddleName, -- отчество карточки
+               Пол AS Gender -- пол карточки
+        FROM dbo.vwКарточкиФизЛиц
+        WHERE КодЛица = @PersonId AND От <= GETDATE() AND До > GETDATE()
+        ORDER BY От DESC
+        """;
+
+    /// <summary>Места работы сотрудника только из Инвентаризации. Параметр: EmployeeId.</summary>
+    internal const string SELECT_PersonEmployeePositions = """
+        SELECT КодЛица AS OrganizationId, -- организация-работодатель
+               Должность AS Position -- должность сотрудника
+        FROM dbo.Должности
+        WHERE КодСотрудника = @EmployeeId
+        """;
+
+    /// <summary>Названия организаций работодателей. Параметр: IdsXml.</summary>
+    internal const string SELECT_PersonOrganizationNames = """
+        DECLARE @IdsXmlValue xml=@IdsXml;
+        SELECT КодЛица AS OrganizationId, -- идентификатор организации
+               Кличка AS Organization -- название организации
+        FROM dbo.vwЛица
+        WHERE КодЛица IN (SELECT x.value('@id','int') FROM @IdsXmlValue.nodes('/r/p') ids(x))
+        """;
+
+    /// <summary>Текущие места работы физлица по связям типа 1. Параметр: PersonId.</summary>
+    internal const string SELECT_PersonCurrentPositions = """
+        SELECT l.КодЛицаРодителя AS OrganizationId, -- организация-работодатель
+               p.Кличка AS Organization, -- название организации
+               l.Описание AS Position -- должность
+        FROM dbo.vwСвязиЛиц l
+        INNER JOIN dbo.vwЛица p ON p.КодЛица=l.КодЛицаРодителя
+        WHERE l.КодТипаСвязиЛиц=1 AND l.КодЛицаПотомка=@PersonId
+          AND l.От<=GETDATE() AND l.До>GETDATE()
         """;
 
     /// <summary>Формат регистрационных номеров по территории. Параметр: TerritoryId.</summary>

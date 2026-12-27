@@ -111,7 +111,11 @@ public sealed record PersonSearchQuery
         if (personSelectTop <= 0) throw new ArgumentOutOfRangeException(nameof(personSelectTop));
         foreach (var initial in InitialValues)
         {
-            if (initial.Key is "PersonThemes" or "PersonUsers") _ = InitialIds(initial.Key);
+            if (initial.Key is "PersonThemes" or "PersonUsers") ValidateIds(InitialIds(initial.Key), initial.Key);
+            else if (initial.Key == "PersonType") ValidateMask(InitialInt(initial.Key), 7, initial.Key);
+            else if (initial.Key == "PersonCheck") ValidateMask(InitialInt(initial.Key), 3, initial.Key);
+            else if (initial.Key is "PersonAllBProject" or "PersonSubThemes" or "PersonSubBProject" or "PersonTUnion")
+                ValidateMask(InitialInt(initial.Key), 1, initial.Key);
             else if (initial.Key == "PersonValidAt") _ = ParseDate(initial.Value);
             else if (initial.Key == "PersonValidAtTicks")
             {
@@ -120,6 +124,8 @@ public sealed record PersonSearchQuery
             }
             else if (initial.Key != "Search") _ = InitialInt(initial.Key);
         }
+        if (Search?.Length > 200) throw new FormatException("Текст поиска не должен превышать 200 символов.");
+        if (ValidAt < new DateTime(1753, 1, 1)) throw new FormatException("Дата поиска не может быть раньше 01.01.1753.");
         ValidateMask(WhereSearch, 7, nameof(WhereSearch));
         ValidateMask(PersonType, 7, nameof(PersonType));
         ValidateMask(PersonCheck, 3, nameof(PersonCheck));
@@ -175,6 +181,7 @@ public sealed record PersonSearchQuery
     private static void ValidateIds(IReadOnlyList<int>? ids, string name)
     {
         if (ids is null) return;
+        if (List(ids)?.Length > 50) throw new FormatException($"Список {name} превышает 50 символов. Сократите выбор.");
         if (ids.Any(id => id <= 0)) throw new FormatException($"Неверный код в {name}.");
     }
 
