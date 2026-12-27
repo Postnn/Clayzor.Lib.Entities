@@ -49,6 +49,8 @@ public sealed record PersonContact
     public int OwnerPersonId { get; set; }
     /// <summary>Уровень доступа к владельцу.</summary>
     public int AccessLevel { get; set; }
+    /// <summary>Уровень владельца достаточен для его фактической секции контактов.</summary>
+    public bool SectionGranted { get; set; }
     /// <summary>Фактический тип владельца: 1 — ЮЛ, 2 — ФЛ.</summary>
     public int OwnerPersonType { get; set; }
 }

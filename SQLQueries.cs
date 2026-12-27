@@ -1129,7 +1129,8 @@ public static class SQLQueries
                p.ОГРН AS Ogrn, -- актуальный ОГРН
                p.ОКПО AS Okpo, -- актуальный ОКПО
                p.ДатаРождения AS Birthday, -- актуальная дата рождения
-               p.Примечание AS Comment -- актуальное примечание
+               p.Примечание AS Comment, -- актуальное примечание
+               p.БИК AS Bik, p.SWIFT AS Swift, p.КорСчет AS CorrespondentAccount, p.БИКРКЦ AS RkcBik
         FROM dbo.vwЛица p WITH (UPDLOCK,HOLDLOCK)
         WHERE p.КодЛица = @PersonId
           AND (@CardId=0 OR EXISTS (SELECT 1 FROM dbo.vwКарточкиФизЛиц c
@@ -3375,6 +3376,16 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
         ORDER BY КодТипаКонтакта
         """;
 
+    // Порог определяется видом и проверенностью фактического владельца, без sectionId из URL.
+    private const string ContactSectionGranted = """
+        (SELECT COUNT(*) FROM dbo.ПунктыМенюЛиц m
+         WHERE m.ТипЛица=owner.ТипЛица AND m.ПунктДосье IS NOT NULL AND m.Представление='Contacts')=1
+        AND EXISTS (SELECT 1 FROM dbo.ПунктыМенюЛиц m
+            WHERE m.ТипЛица=owner.ТипЛица AND m.ПунктДосье IS NOT NULL AND m.Представление='Contacts'
+              AND dbo.fn_Лица_УровеньДоступа(owner.КодЛица)>=
+                  CASE WHEN owner.Проверено=1 THEN m.MinДоступ_Проверено ELSE m.MinДоступ_НеПроверено END)
+        """;
+
     /// <summary>Контакт с владельцем в разрешённом контексте: прямой контакт — само лицо, связь типа 1 — сторона контекста.</summary>
     internal const string SELECT_PersonContact = """
         SELECT c.КодКонтакта AS Id, c.КодЛица AS PersonId, c.КодСвязиЛиц AS PersonLinkId,
@@ -3387,13 +3398,21 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                c.Примечание AS Comment, c.Изменил AS ChangedBy, c.Изменено AS ChangedAt,
                owner.КодЛица AS OwnerPersonId,
                owner.ТипЛица AS OwnerPersonType,
-               dbo.fn_Лица_УровеньДоступа(owner.КодЛица) AS AccessLevel
+               dbo.fn_Лица_УровеньДоступа(owner.КодЛица) AS AccessLevel,
+               CAST(CASE WHEN
+        """ + ContactSectionGranted + """
+               THEN 1 ELSE 0 END AS bit) AS SectionGranted
         FROM dbo.vwКонтакты c
         LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц AND l.КодТипаСвязиЛиц=1
         INNER JOIN dbo.vwЛица owner ON owner.КодЛица=CASE WHEN c.КодЛица IS NOT NULL THEN c.КодЛица
-                    WHEN @ContextPersonId=l.КодЛицаРодителя THEN l.КодЛицаРодителя ELSE l.КодЛицаПотомка END
+                    WHEN @ContextPersonId=0 THEN l.КодЛицаРодителя
+                    WHEN @ContextPersonId=l.КодЛицаРодителя THEN l.КодЛицаРодителя
+                    WHEN @ContextPersonId=l.КодЛицаПотомка THEN l.КодЛицаПотомка END
         WHERE c.КодКонтакта=@Id
-          AND (c.КодЛица IS NOT NULL OR l.КодСвязиЛиц IS NOT NULL)
+          AND ((c.КодЛица IS NOT NULL AND c.КодСвязиЛиц IS NULL) OR
+               (c.КодЛица IS NULL AND l.КодСвязиЛиц IS NOT NULL
+                AND l.КодЛицаРодителя>0 AND l.КодЛицаПотомка>0 AND l.КодЛицаРодителя<>l.КодЛицаПотомка
+                AND (@ContextPersonId<>0 OR owner.ТипЛица=1)))
           AND (@ContextPersonId=0 OR c.КодЛица=@ContextPersonId
                OR (l.КодЛицаПотомка=@ContextPersonId AND owner.ТипЛица=2)
                OR (l.КодЛицаРодителя=@ContextPersonId AND owner.ТипЛица=1))
@@ -3432,45 +3451,40 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
             ТелефонНомер=@PhoneNumber,ТелефонДоп=@PhoneNumberAdd,
             ДругойКонтакт=@OtherContact,Примечание=@Comment,Изменил=@CurrentEmployeeId,Изменено=GETUTCDATE()
         FROM dbo.vwКонтакты c
+        INNER JOIN dbo.vwЛица owner ON owner.КодЛица=@ContextPersonId AND owner.ТипЛица=@OwnerType
         WHERE c.КодКонтакта=@Id
-          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId
-                AND (dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2 OR dbo.fn_Лица_УровеньДоступа(c.КодЛица)=1
-                    AND c.Изменил=@CurrentEmployeeId))
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId)
             OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND (dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2
-                    OR dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)=1
-                      AND c.Изменил=@CurrentEmployeeId))))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
+          AND ((dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=2 AND
+        """ + ContactSectionGranted + """
+               ) OR (dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=1 AND c.Изменил=@CurrentEmployeeId))
           AND ((@OriginalChangedAt IS NULL AND c.Изменено IS NULL) OR c.Изменено=@OriginalChangedAt)
-          AND ((@PersonLinkId IS NULL AND @PersonId=@ContextPersonId
-                    AND (dbo.fn_Лица_УровеньДоступа(@PersonId)>=2 OR dbo.fn_Лица_УровеньДоступа(@PersonId)=1
-                        AND c.Изменил=@CurrentEmployeeId))
+          AND ((@PersonLinkId IS NULL AND @PersonId=@ContextPersonId)
             OR (@PersonId IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=@PersonLinkId AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND (dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2
-                    OR dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)=1
-                      AND c.Изменил=@CurrentEmployeeId))))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
         """;
 
     /// <summary>Удаление конкретной строки контакта с повторной проверкой владельца.</summary>
     internal const string DELETE_PersonContact = """
-        DELETE c FROM dbo.vwКонтакты c
+        DELETE c
+        FROM dbo.vwКонтакты c
+        INNER JOIN dbo.vwЛица owner ON owner.КодЛица=@ContextPersonId AND owner.ТипЛица=@OwnerType
         WHERE c.КодКонтакта=@Id
-          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId AND dbo.fn_Лица_УровеньДоступа(c.КодЛица)>=2)
+          AND ((c.КодСвязиЛиц IS NULL AND c.КодЛица=@ContextPersonId)
             OR (c.КодЛица IS NULL AND EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц
                 WHERE КодСвязиЛиц=c.КодСвязиЛиц AND КодТипаСвязиЛиц=1
+                  AND КодЛицаРодителя>0 AND КодЛицаПотомка>0 AND КодЛицаПотомка<>КодЛицаРодителя
                   AND ((@OwnerType=2 AND КодЛицаПотомка=@ContextPersonId)
-                    OR (@OwnerType<>2 AND КодЛицаРодителя=@ContextPersonId))
-                  AND dbo.fn_Лица_УровеньДоступа(CASE WHEN @OwnerType=2
-                      THEN КодЛицаПотомка ELSE КодЛицаРодителя END)>=2)))
+                    OR (@OwnerType=1 AND КодЛицаРодителя=@ContextPersonId)))))
+          AND dbo.fn_Лица_УровеньДоступа(@ContextPersonId)>=2 AND
+        """ + ContactSectionGranted + """
           AND ((@OriginalChangedAt IS NULL AND c.Изменено IS NULL) OR c.Изменено=@OriginalChangedAt)
         """;
 

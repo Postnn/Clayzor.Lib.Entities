@@ -91,6 +91,10 @@ public sealed class IndividualCardForSave : PersonCardForSave
 /// <summary>Параметры `sp_Лица_InsUpd_КарточкиЮрЛиц`.</summary>
 public sealed class JuridicalCardForSave : PersonCardForSave
 {
+    // Локальный снимок редактора сохраняется при WithAction и не экспортируется в параметры InsUpd.
+    internal sealed record BankSnapshot(string? Bik, string? Swift, string? Account, string? RkcBik);
+    internal BankSnapshot? OriginalBank { get; init; }
+
     /// <summary>Признак государственной организации 0/1.</summary>
     public int ГосОрганизация { get; set; }
     /// <summary>БИК банка.</summary>
