@@ -44,6 +44,25 @@ public static class JuridicalPersonRules
         return errors;
     }
 
+    /// <summary>У существующей версии сохраняет ранее записанные поля другой страны только без изменений.</summary>
+    public static IReadOnlyList<string> ValidateVersion(JuridicalCardForSave card, JuridicalCardForSave original)
+    {
+        if (card.WhatDo != SaveAction.РедактироватьКарточку || original.WhatDo != card.WhatDo ||
+            card.КодКарточки <= 0 || card.КодКарточки != original.КодКарточки ||
+            card.КодЛица != original.КодЛица || card.КодТерритории != original.КодТерритории)
+            return ["Изменился владелец или версия реквизитов. Перечитайте форму."];
+
+        var errors = Validate(card, false).ToList();
+        if (card.КодТерритории != (int)Территории.Российская_Федерация &&
+            (card.КодОргПравФормы != original.КодОргПравФормы || card.ОКОНХ != original.ОКОНХ ||
+             card.ОКВЭД != original.ОКВЭД || card.КПП != original.КПП))
+            errors.Add("ОПФ, ОКОНХ, ОКВЭД и КПП можно изменять только для России.");
+        if (card.КодТерритории is not ((int)Территории.Российская_Федерация) and not ((int)Территории.Казахстан) &&
+            card.ПолноеНазвание != original.ПолноеНазвание)
+            errors.Add("Полное название можно изменять только для России и Казахстана.");
+        return errors;
+    }
+
     /// <summary>Создаёт независимую редактируемую копию реквизитов.</summary>
     public static JuridicalCardForSave Clone(JuridicalCardForSave card) =>
         (JuridicalCardForSave)card.WithAction(card.WhatDo);

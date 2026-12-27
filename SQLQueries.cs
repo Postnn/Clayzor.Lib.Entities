@@ -3143,6 +3143,11 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
     internal const string INSERT_ContactActual = """
         INSERT dbo.КонтактыАктуальность (КодЛица,Изменил,Изменено)
         SELECT @PersonId,@CurrentEmployeeId,GETUTCDATE()
+        WHERE EXISTS (
+            SELECT 1 FROM dbo.vwКонтакты c
+            LEFT JOIN dbo.vwСвязиЛиц l ON l.КодСвязиЛиц=c.КодСвязиЛиц AND l.КодТипаСвязиЛиц=1
+            WHERE c.КодЛица=@PersonId OR l.КодЛицаРодителя=@PersonId OR l.КодЛицаПотомка=@PersonId
+        )
         """;
 
     /// <summary>Доступное физлицо для Natural. Параметр: PersonId.</summary>
