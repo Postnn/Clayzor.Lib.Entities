@@ -45,6 +45,15 @@ public static class PersonCompositeSaveData
         if (!ValidRequest(request)) return new(PersonSaveStatus.Denied, 0, [], "Card");
         var currentUser = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (currentUser is not { Id: > 0 }) return new(PersonSaveStatus.Denied, 0, [], "Card");
+        if (request.Card.WhatDo == SaveAction.СоздатьЛицо && request.ResponsibleEmployees is { } assignment)
+        {
+            var ids = assignment.DesiredIds?.ToArray();
+            if (assignment.ExpectedIds is not { Count: 0 } || ids is not { Length: > 0 } ||
+                ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length ||
+                !PersonAccessPolicy.CanAssignOnCreate(currentUser) && (ids.Length != 1 || ids[0] != currentUser.Id))
+                return new(PersonSaveStatus.Denied, 0, [], "ResponsibleEmployees");
+            request = request with { ResponsibleEmployees = assignment with { ExpectedIds = [], DesiredIds = ids } };
+        }
         return await persons.RunDbAsync<PersonSaveOperationResult>(SQLQueries.BATCH_PersonCardSave, request,
             async connection =>
             {

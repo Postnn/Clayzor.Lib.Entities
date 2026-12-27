@@ -58,4 +58,8 @@ public static class PersonAccessPolicy
     /// <summary>Выбор бизнес-проекта использует роли 71–76 в любой области.</summary>
     public static bool CanSelectBusinessProject(Employee employee) =>
         ProjectRoles.Any(role => employee.HasRole(role, EmployeeRoleScope.Any));
+
+    /// <summary>Выбор ответственных при создании требует роли 11 или 12, пока область нового лица ещё не задана.</summary>
+    public static bool CanAssignOnCreate(Employee? employee) =>
+        employee is { Id: > 0 } && PersonAdministrators.Any(role => employee.HasRole(role, EmployeeRoleScope.Any));
 }
