@@ -3165,6 +3165,18 @@ FROM Сотрудники";
     /// <summary>Поиск сотрудников штатной процедурой Справочника.</summary>
     public const string SP_Сотрудники_Поиск = "dbo.sp_Сотрудники_Поиск";
 
+    /// <summary>Только для явно ограниченного вызова поиска. Приоритет перед локальной пагинацией списка.</summary>
+    internal const string EmployeeCandidates = """
+        SELECT e.КодСотрудника AS Id,
+          CASE WHEN EXISTS(SELECT 1 FROM dbo.vwКоллегиПодчинённые k WHERE k.КодСотрудника=e.КодСотрудника)
+            THEN 1 ELSE 0 END AS Colleague
+        FROM dbo.Сотрудники e
+        WHERE e.КодСотрудника IN @Ids
+          AND (@Company IS NULL OR e.КодЛицаЗаказчика=@Company)
+          AND (@Login=0 OR e.Login<>'' OR EXISTS
+            (SELECT 1 FROM dbo.Сотрудники x WHERE x.КодОбщегоСотрудника=e.КодСотрудника AND x.Login<>''));
+        """;
+
     /// <summary>Имена выбранных сотрудников по списку кодов.</summary>
     internal const string SELECT_СотрудникиДляПоискаПоСписку = """
         SELECT КодСотрудника AS Id, -- идентификатор сотрудника
@@ -8311,6 +8323,398 @@ ELSE
         WHERE socket.КодРозетки=@Id
           AND NOT EXISTS(SELECT 1 FROM dbo.vwТелефонныеНомера phone WHERE phone.КодРозетки=socket.КодРозетки)
           AND NOT EXISTS(SELECT 1 FROM dbo.vwЛокальнаяСеть network WHERE network.КодРозетки=socket.КодРозетки);
+        """;
+
+    #endregion
+
+    #region ElectronicDocuments
+
+    /// <summary>Справочник типа, физические привязки и права его процедур. Актора уже определил DS_user.</summary>
+    internal const string DocumentMetadata = """
+        ;WITH numbering AS (
+            SELECT t.КодТипаДокумента, t.ТипАвтогенерацииНомера, t.АлгоритмАвтогенерацииНомера
+            FROM dbo.ТипыДокументов t WHERE t.КодТипаДокумента=@Type
+            UNION ALL
+            SELECT p.КодТипаДокумента, p.ТипАвтогенерацииНомера, p.АлгоритмАвтогенерацииНомера
+            FROM numbering n JOIN dbo.ТипыДокументов p ON n.ТипАвтогенерацииНомера=p.КодТипаДокумента
+            WHERE n.ТипАвтогенерацииНомера NOT IN (0,1,2)
+        )
+        SELECT t.КодТипаДокумента AS Code, t.ТипДокумента AS Title, t.TypeDoc AS EnglishTitle, -- тип формы
+               n.ТипАвтогенерацииНомера AS NumberMode, n.АлгоритмАвтогенерацииНомера AS NumberAlgorithm,
+               t.NameExist AS HasName, t.АвтоДата AS AutoDate, t.УсловиеПохожести AS Similarity,
+               t.СоздаватьЗащищеным AS CreateProtected, t.ТипОтвета AS ResponseType, t.HelpURL AS Help,
+               HAS_PERMS_BY_NAME('dbo.sp_ДокументыДанные_InsUpd','OBJECT','EXECUTE') AS CanWrite,
+               HAS_PERMS_BY_NAME('dbo.sp_СозданиеНомераДокумента','OBJECT','EXECUTE') AS CanNumber,
+               HAS_PERMS_BY_NAME('dbo.sp_ПохожиеДокументы','OBJECT','EXECUTE') AS CanCompare,
+               HAS_PERMS_BY_NAME('dbo.vwДокументы','OBJECT','UPDATE') AS CanDescribe,
+               HAS_PERMS_BY_NAME('dbo.vwДокументыДанные','OBJECT','DELETE') AS CanRemove,
+               CONVERT(date,GETUTCDATE()) AS Today -- дата создания по процедуре архива
+        FROM dbo.ТипыДокументов t CROSS JOIN numbering n
+        WHERE t.КодТипаДокумента=@Type AND t.НаличиеФормы>=1 AND n.ТипАвтогенерацииНомера IN (0,1,2)
+          AND EXISTS (SELECT 1 FROM Инвентаризация.dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID())
+        OPTION (MAXRECURSION 32);
+        SELECT КодПоляДокумента AS Id, КодТипаДокумента AS DocumentType, КолонкаТаблицы AS [Column],
+               КодТипаПоля AS Kind, Обязательность AS Required, ЧислоДесятичныхЗнаков AS Scale,
+               Рассчетное AS Calculated, МножественныйВыбор AS Multiple, ПолеДокумента AS Label,
+               ПорядокПоляДокумента AS [Order] -- без команд и адресов из метаданных
+        FROM dbo.ПоляДокументов WHERE КодТипаДокумента=@Type ORDER BY ПорядокПоляДокумента,КодПоляДокумента;
+        """;
+
+    /// <summary>Карточка, тело, лица, обе стороны ссылок, изображения и факты подписания. Имена — только из списка адаптера.</summary>
+    internal static string DocumentRead(bool forWrite)
+    {
+        var hint=forWrite ? "WITH(UPDLOCK,HOLDLOCK)" : "";
+        var columns=string.Join(",",Documents.DocumentValues.Names.Order(StringComparer.Ordinal).Select(x=>$"v.[{x}]"));
+        return $"""
+            SELECT h.КодДокумента AS Id, h.КодТипаДокумента AS [Type], h.НазваниеДокумента AS Name,
+                   h.НомерДокумента AS Number, h.ДатаДокумента AS [Date], h.Описание AS Description,
+                   h.Защищен AS Protected, h.Изменено AS ChangedAt, h.Изменил AS ChangedBy,
+                   CASE WHEN EXISTS (SELECT 1 FROM dbo.vwИзображенияДокументов WHERE КодДокумента=@Id
+                       AND КодПечатнойФормы IS NOT NULL) THEN 1 ELSE 0 END AS Printed,
+                   CASE WHEN EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов WHERE КодДокументаОснования=@Id)
+                       THEN 1 ELSE 0 END AS HasChildren, -- зависимые документы
+                   CASE WHEN EXISTS (SELECT 1 FROM dbo.БухПараметрыДокумента WHERE КодДокумента=@Id) OR
+                       EXISTS (SELECT 1 FROM dbo.БухПараметрыДоговоров WHERE КодДокумента=@Id)
+                       THEN 1 ELSE 0 END AS Exported
+            FROM dbo.vwДокументы h {hint} WHERE h.КодДокумента=@Id AND h.КодТипаДокумента=@Type;
+            SELECT v.Изменено AS BodyVersion, {columns} -- все колонки, включая скрытые
+            FROM dbo.vwДокументыДанные v {hint} WHERE v.КодДокумента=@Id;
+            SELECT КодЛица AS Id, Положение AS [Position] FROM dbo.vwЛицаДокументов
+            WHERE КодДокумента=@Id AND КодЛица>0 ORDER BY КодЛица,Положение;
+            SELECT s.КодСвязиДокументов AS Id, s.КодПоляДокумента AS FieldId, s.КодДокументаОснования AS BasisId,
+                   ISNULL(b.КодТипаДокумента,0) AS BasisType, s.КодДокументаВытекающего AS ChildId,
+                   s.ПорядокОснования AS BasisOrder, s.ПорядокВытекающего AS ChildOrder,
+                   s.Изменено AS ChangedAt, s.Изменил AS ChangedBy
+            FROM dbo.vwСвязиДокументов s LEFT JOIN dbo.vwДокументы b ON b.КодДокумента=s.КодДокументаОснования
+            WHERE s.КодДокументаВытекающего=@Id ORDER BY s.КодСвязиДокументов;
+            SELECT КодИзображенияДокумента FROM dbo.vwИзображенияДокументов WHERE КодДокумента=@Id ORDER BY КодИзображенияДокумента;
+            SELECT КодПодписиДокумента AS Id, КодДокумента AS DocumentId, КодИзображенияДокумента AS ImageId,
+                   КодСотрудника AS Actor, КодСотрудникаЗА AS EmployeeFor, Дата AS AtUtc, ТипПодписи AS Kind
+            FROM dbo.ПодписиДокументов {hint} WHERE КодДокумента=@Id AND КодИзображенияДокумента IS NULL
+            ORDER BY КодПодписиДокумента;
+            """;
+    }
+
+    /// <summary>Малое чтение видимости для присутствия, без загрузки реквизитов и без предоставления прав на команды.</summary>
+    internal const string DocumentPresence = """
+        SELECT CASE WHEN HAS_PERMS_BY_NAME('dbo.sp_ДокументыДанные_InsUpd','OBJECT','EXECUTE')=1
+          AND HAS_PERMS_BY_NAME('dbo.sp_ПохожиеДокументы','OBJECT','EXECUTE')=1
+          AND NOT EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s
+              WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL)
+          THEN 1 ELSE 0 END AS Editable
+        FROM dbo.vwДокументы d
+        WHERE d.КодДокумента=@Id AND d.КодТипаДокумента=@Type
+          AND EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID());
+        """;
+
+    /// <summary>Фактические варианты «ЗА» текущего сотрудника. Только DS_user.</summary>
+    internal const string DocumentRepresentatives = """
+        SELECT DISTINCT s.КодСотрудника AS Id, s.Сотрудник AS Name -- сотрудник, а не физлицо
+        FROM dbo.fn_ТекущийСотрудник() f JOIN dbo.Сотрудники s ON f.КодСотрудника=s.КодСотрудника
+        WHERE EXISTS(SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@Actor AND SID=SUSER_SID()) ORDER BY Id;
+        """;
+
+    /// <summary>Уточнение прав добавления ровно в выбранную видимую карточку.</summary>
+    internal const string DocumentSimilarVisible = """
+        SELECT d.КодДокумента AS Id, d.Изменено AS ChangedAt, -- ключ и версия
+               d.НазваниеДокумента AS Name, d.НомерДокумента AS Number, d.ДатаДокумента AS [Date],
+               CASE WHEN EXISTS (SELECT 1 FROM dbo.vwДокументыДанные WHERE КодДокумента=d.КодДокумента)
+                 OR EXISTS (SELECT 1 FROM dbo.ПодписиДокументов
+                     WHERE КодДокумента=d.КодДокумента AND КодИзображенияДокумента IS NULL)
+                 OR (EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов WHERE КодДокументаОснования=d.КодДокумента)
+                  AND (EXISTS (SELECT 1 FROM dbo.БухПараметрыДокумента WHERE КодДокумента=d.КодДокумента)
+                    OR EXISTS (SELECT 1 FROM dbo.БухПараметрыДоговоров WHERE КодДокумента=d.КодДокумента)))
+                 THEN 0 ELSE 1 END AS CanAttach
+        FROM dbo.vwДокументы d WHERE d.КодДокумента IN @Ids AND d.КодТипаДокумента=@Type
+          AND d.КодДокумента<>@Id AND EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники u
+              WHERE u.SID=SUSER_SID() AND u.КодСотрудника=@Actor) ORDER BY d.КодДокумента;
+        """;
+
+    /// <summary>Метаданные типа перед повторной проверкой и записью связи.</summary>
+    internal const string DocumentCheckBasis = """
+        SELECT COUNT(*) FROM dbo.vwДокументы d
+        JOIN dbo.СвязиТиповДокументов l ON l.КодТипаДокументаОснования=d.КодТипаДокумента
+        WHERE d.КодДокумента=@Basis AND d.КодТипаДокумента=@BasisType AND l.КодПоляДокумента=@Field
+          AND l.КодТипаДокументаВытекающего=@Type AND l.ЗапретИзмененияОснования=0;
+        """;
+
+    /// <summary>Удаление только проверенной связи из исходного набора.</summary>
+    internal const string DocumentDeleteLink = """
+        DELETE p FROM dbo.vwСвязиДокументовПорядок p
+        WHERE p.КодСвязиДокументов=@Id AND EXISTS
+        (SELECT 1 FROM dbo.vwСвязиДокументов s WHERE s.КодСвязиДокументов=@Id AND s.КодПоляДокумента=@Field
+          AND s.КодДокументаОснования=@Basis AND s.КодДокументаВытекающего=@Child AND s.Изменено=@Stamp);
+        """;
+
+    /// <summary>Самостоятельное описание архива.</summary>
+    internal const string DocumentDescription = """
+        UPDATE dbo.vwДокументы SET Описание=@Text
+        WHERE КодДокумента=@Id AND КодТипаДокумента=@Type AND Изменено=@Stamp;
+        """;
+
+    /// <summary>Подписание именно ЭФ. Нет операции над подписью изображения.</summary>
+    internal const string DocumentSign = """
+        INSERT dbo.ПодписиДокументов(КодДокумента,КодСотрудника,КодСотрудникаЗА,Дата,ТипПодписи)
+        SELECT @Id,@Actor,@Represented,GETUTCDATE(),@Kind
+        WHERE EXISTS (SELECT 1 FROM Инвентаризация.dbo.fn_ТекущийСотрудник() WHERE КодСотрудника=@Represented)
+          AND EXISTS (SELECT 1 FROM Инвентаризация.dbo.Сотрудники WHERE SID=SUSER_SID() AND КодСотрудника=@Actor)
+          AND EXISTS (SELECT 1 FROM dbo.vwДокументыДанные WHERE КодДокумента=@Id);
+        """;
+
+    /// <summary>Проверенная строка, владелец, представляемый и область. Без массового снятия.</summary>
+    internal const string DocumentRevoke = """
+        DELETE dbo.ПодписиДокументов WHERE КодПодписиДокумента=@Sign AND КодДокумента=@Id
+          AND КодИзображенияДокумента IS NULL AND КодСотрудника=@Signer
+          AND КодСотрудникаЗА=@Represented AND ТипПодписи=@Kind AND Дата=@Stamp;
+        """;
+
+    /// <summary>Только чтение финансовых последствий.</summary>
+    internal const string DocumentFinances = """
+        SELECT КодТранзакции FROM dbo.vwТранзакции WHERE КодДокументаПодтверждения=@Id ORDER BY КодТранзакции;
+        """;
+
+    /// <summary>Текст результата для актора. Не является отправкой сообщения.</summary>
+    internal const string DocumentSignMessage = """
+        SELECT TOP (1) CASE @Language WHEN 'ru' THEN ТекстСообщения WHEN 'et' THEN ТекстСообщенияEt
+                    ELSE ТекстСообщенияEn END AS Message -- приоритет личной настройки
+        FROM dbo.ТипыДокументовСообщенияПодписи
+        WHERE КодСотрудника IN (0,@Actor) AND КодТипаДокумента=@Type AND ТипПодписи=@Kind
+        ORDER BY КодСотрудника DESC;
+        """;
+
+    /// <summary>Создание и изменение документа. Отдельный параметр рабочего списка намеренно пропущен.</summary>
+    internal const string SP_DocumentSave = "dbo.sp_ДокументыДанные_InsUpd";
+    /// <summary>Номер документа, RETURN.</summary>
+    internal const string SP_DocumentNumber = "dbo.sp_СозданиеНомераДокумента";
+    /// <summary>Поиск совпадений.</summary>
+    internal const string SP_DocumentSimilar = "dbo.sp_ПохожиеДокументы";
+    /// <summary>Связь по конкретному полю.</summary>
+    internal const string SP_DocumentLink = "dbo.sp_MakeDocsLink";
+    /// <summary>Доступные текущему пользователю сообщения для печати.</summary>
+    internal const string SP_DocumentMessages = "dbo.sp_Сообщения";
+
+    /// <summary>Подписи формы по кадровому контексту.</summary>
+    internal const string SP_DocumentSigns = "dbo.sp_ПодписиДокумента";
+
+    #endregion
+
+    #region VacationDirectory
+
+    /// <summary>Сотрудник и основная должность. DS_user, ограничения до TOP.</summary>
+    internal const string VacationWorkers = """
+        SELECT TOP (@Limit) e.КодСотрудника AS Id,
+               CASE WHEN @Ru=1 THEN e.Сотрудник ELSE COALESCE(NULLIF(e.Employee,''),e.Сотрудник) END AS Name,
+               CASE WHEN @Ru=1 THEN e.ФИО ELSE COALESCE(NULLIF(e.FIO,''),e.ФИО) END AS ShortName,
+               e.КодЛица AS PersonId, e.Состояние AS Status, e.Пол AS Sex,
+               (SELECT CASE WHEN COUNT(*)=1 THEN MIN(post.КодЛица) END
+                  FROM dbo.vwДолжности post WHERE post.КодСотрудника=e.КодСотрудника AND post.Совместитель=0) AS EmployerId
+        FROM dbo.Сотрудники e
+        WHERE EXISTS(SELECT 1 FROM dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID())
+          AND (@Id IS NULL OR e.КодСотрудника=@Id)
+          AND (@Historical=1 OR (e.Состояние BETWEEN 0 AND 2
+             AND (@Deputy=1 OR (e.КодЛица IS NOT NULL OR e.Состояние<>0)
+                AND (@Company IS NULL OR e.КодЛицаЗаказчика=@Company))
+             AND (@Deputy=0 OR e.Login<>'' OR EXISTS (
+                SELECT 1 FROM dbo.Сотрудники x WHERE x.КодОбщегоСотрудника=e.КодСотрудника AND x.Login<>''))))
+          AND (@Search='' OR CHARINDEX(@Search,e.Сотрудник)>0 OR CHARINDEX(@Search,e.Employee)>0
+               OR CONVERT(nvarchar(12),e.КодСотрудника)=@Search)
+        ORDER BY CASE WHEN @Deputy=1 AND EXISTS(SELECT 1 FROM dbo.vwКоллегиПодчинённые k
+                     WHERE k.КодСотрудника=e.КодСотрудника) THEN 0 ELSE 1 END,Name,e.КодСотрудника;
+        """;
+
+    /// <summary>Режимы PersonLinkType 2 и 3 — направления одной связи первого типа. DS_person.</summary>
+    internal const string VacationPersons = """
+        SELECT TOP (@Limit) p.КодЛица AS Id, p.Кличка AS Name, p.КодТерритории AS RegionId
+        FROM dbo.vwЛица p
+        WHERE p.ТипЛица=@PersonType AND (@Id IS NULL OR p.КодЛица=@Id)
+          AND EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID())
+          AND (@Historical=1 OR ((p.ДатаКонца IS NULL OR p.ДатаКонца>@Date)
+            AND EXISTS(SELECT 1 FROM dbo.fn_ДействующиеЛица(@Date) f WHERE f.КодЛица=p.КодЛица)
+            AND (@Link IS NULL OR EXISTS (SELECT 1 FROM dbo.vwСвязиЛиц link
+                WHERE link.КодТипаСвязиЛиц=@Employment AND link.От<=@Date AND link.До>@Date
+                AND ((@Manager=0 AND link.КодЛицаРодителя=p.КодЛица AND link.КодЛицаПотомка=@Link)
+                  OR (@Manager=1 AND link.КодЛицаПотомка=p.КодЛица AND link.КодЛицаРодителя=@Link AND link.Параметр=1))))))
+          AND (@Search='' OR CHARINDEX(@Search,p.Кличка)>0 OR CHARINDEX(@Search,p.НазваниеRL)>0
+               OR CONVERT(nvarchar(12),p.КодЛица)=@Search)
+        ORDER BY p.Кличка,p.КодЛица;
+        """;
+
+    /// <summary>Список видов в DS_resource. Длинная и краткая подписи имеют разное назначение.</summary>
+    internal const string VacationKinds = """
+        SELECT TOP (@Limit) v.КодВидаОтпуска AS Id,
+               CASE WHEN @Ru=1 THEN v.ВидОтпуска+ISNULL(' ['+NULLIF(v.Примечание,'')+']','')
+                    ELSE v.ВидОтпускаLat END AS Name,
+               CASE WHEN @Ru=1 THEN v.КраткоеНазвание ELSE v.КраткоеНазваниеLat END AS ShortName
+        FROM dbo.ВидыОтпуска v
+        WHERE EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID())
+          AND (@Id IS NULL OR v.КодВидаОтпуска=@Id)
+          AND (@Historical=1 OR @AllowMaternity=1 OR v.КодВидаОтпуска<>@Maternity)
+          AND (@Search='' OR CHARINDEX(@Search,v.ВидОтпуска)>0 OR CHARINDEX(@Search,v.ВидОтпускаLat)>0
+               OR CHARINDEX(@Search,v.КраткоеНазвание)>0 OR CONVERT(nvarchar(12),v.КодВидаОтпуска)=@Search)
+        ORDER BY v.КодВидаОтпуска;
+        """;
+
+    /// <summary>Сопоставление сотрудника и организации со штатным расписанием, DS_user.</summary>
+    internal const string VacationStaff = """
+        SELECT COUNT(*) FROM dbo.vwДолжности p
+        WHERE p.КодСотрудника=@Employee AND p.КодЛица=@Company
+          AND EXISTS(SELECT 1 FROM dbo.Сотрудники WHERE КодСотрудника=@Actor AND SID=SUSER_SID());
+        """;
+
+    /// <summary>Дата действия лиц и первой подписи в организации. Не является разрешением на подпись ЭФ.</summary>
+    internal const string VacationChecks = """
+        ;WITH active AS (SELECT p.КодЛица AS Id FROM dbo.vwЛица p
+              WHERE EXISTS(SELECT 1 FROM dbo.fn_ДействующиеЛица(@Date) f WHERE f.КодЛица=p.КодЛица)
+                AND (p.ДатаКонца IS NULL OR p.ДатаКонца>@Date))
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM active WHERE Id=@Person) THEN 1 ELSE 0 END AS WorkerValid,
+               CASE WHEN EXISTS(SELECT 1 FROM active WHERE Id=@Company) THEN 1 ELSE 0 END AS CompanyValid,
+               CASE WHEN EXISTS(SELECT 1 FROM active WHERE Id=@Director) THEN 1 ELSE 0 END AS DirectorValid,
+               CASE WHEN EXISTS(SELECT 1 FROM dbo.vwСвязиЛиц WHERE КодЛицаРодителя=@Company
+                    AND КодЛицаПотомка=@Director AND Параметр=1 AND От<=@Date AND До>@Date)
+                    THEN 1 ELSE 0 END AS FirstSignature
+        WHERE EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники WHERE КодСотрудника=@Actor AND SID=SUSER_SID());
+        """;
+
+    /// <summary>Только праздники области и её предков, без повторного вычитания одной даты.</summary>
+    internal const string VacationHolidays = """
+        IF NOT EXISTS(SELECT 1 FROM dbo.Территории WHERE КодТерритории=@Region)
+        BEGIN RAISERROR(N'Не найдена территория календаря.',16,1); RETURN; END;
+        SELECT DISTINCT p.Дата FROM dbo.Праздники p
+        JOIN dbo.Территории ancestor ON ancestor.КодТерритории=p.КодТерритории
+        JOIN dbo.Территории home ON home.КодТерритории=@Region AND ancestor.L<=home.L AND ancestor.R>=home.R
+        WHERE p.Праздник=1 AND p.Дата>=@First AND p.Дата<@Until;
+        """;
+
+    /// <summary>Один серверный вызов для поиска дня выхода, включая перенесённые рабочие дни.</summary>
+    internal const string VacationWorkday = """
+        DECLARE @day datetime, @n int, @worked int;
+        SELECT @day=@First,@n=0;
+        IF NOT EXISTS(SELECT 1 FROM dbo.Территории WHERE КодТерритории=@Region)
+        BEGIN RAISERROR(N'Не найдена территория календаря.',16,1); RETURN; END;
+        WHILE @n<366
+        BEGIN
+            SET @worked=dbo.fn_РабочиеДни(@day,DATEADD(day,1,@day),@Region);
+            IF @worked IS NULL OR @worked<0
+            BEGIN RAISERROR(N'Нет результата расчёта рабочего дня.',16,1); RETURN; END;
+            IF @worked>0 BREAK;
+            SELECT @day=DATEADD(day,1,@day),@n=@n+1;
+        END;
+        SELECT CASE WHEN @n<366 THEN @day END AS FirstWorkday;
+        """;
+
+    /// <summary>Должности и физическое лицо непосредственного руководителя. DS_user.</summary>
+    internal const string VacationPrintPosts = """
+        DECLARE @Supervisor int;
+        SET @Supervisor=dbo.fn_НепосредственныйРуководитель(@Employee);
+        SELECT (SELECT TOP 1 Должность FROM dbo.vwДолжности WHERE КодСотрудника=@Employee AND КодЛица=@Company
+                ORDER BY Совместитель,КодДолжности) AS EmployeePost,
+               s.КодЛица AS SupervisorPerson,s.ФИО AS Supervisor,
+               (SELECT TOP 1 Должность FROM dbo.vwДолжности WHERE КодСотрудника=@Supervisor AND КодЛица=@Company
+                ORDER BY Совместитель,КодДолжности) AS SupervisorPost
+        FROM dbo.Сотрудники u LEFT JOIN dbo.Сотрудники s ON s.КодСотрудника=@Supervisor
+        WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID();
+        """;
+
+    /// <summary>Печатный бланк. Карточка и связь на дату документа, склонение только при однозначном результате.</summary>
+    internal const string VacationPrintNames = """
+        DECLARE @last nvarchar(100), @initials nvarchar(12), @post nvarchar(300), @to nvarchar(100), @title nvarchar(300);
+        SELECT @last=ФамилияРус,@initials=UPPER(ISNULL(LEFT(NULLIF(ИмяРус,''),1)+'.','')+ISNULL(LEFT(NULLIF(ОтчествоРус,''),1)+'.',''))
+        FROM dbo.vwКарточкиФизЛиц WHERE КодЛица=@Director AND От<=@Date AND @Date<До;
+        IF @@ROWCOUNT=1 AND NULLIF(@last,'') IS NOT NULL EXEC dbo.sp_ФамилияВДательномПадеже @last,1,@to OUT;
+        SELECT @post=Описание FROM dbo.vwСвязиЛиц WHERE Параметр=1 AND КодЛицаРодителя=@Company
+            AND КодЛицаПотомка=@Director AND От<=@Date AND @Date<До;
+        IF @@ROWCOUNT=1 AND NULLIF(@post,'') IS NOT NULL EXEC dbo.sp_ДолжностьВДательномПадеже @post,@title OUT;
+        SELECT (SELECT TOP 1 COALESCE(NULLIF(КраткоеНазваниеРус,''),КраткоеНазваниеЛат)
+                FROM dbo.vwКарточкиЮрЛиц WHERE КодЛица=@Company AND От<=@Date AND @Date<До ORDER BY От DESC) AS Company,
+             COALESCE(NULLIF(@to,'')+' '+@initials,p.Кличка) AS Director,@title AS DirectorPost
+        FROM Инвентаризация.dbo.Сотрудники u LEFT JOIN dbo.vwЛица p ON p.КодЛица=@Director
+        WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID();
+        """;
+
+    #endregion
+
+    #region VacationReplacements
+
+    /// <summary>Проверка подчинённости и сознательного выполнения от текущего сотрудника в DS_user.</summary>
+    internal const string VacationReplacementScope = """
+        SELECT CASE WHEN EXISTS(
+            SELECT 1 FROM dbo.Сотрудники s WHERE s.КодСотрудника=@Employee
+              AND EXISTS(SELECT 1 FROM dbo.fn_Подчинённые() a
+                WHERE a.КодСотрудника IN (s.КодСотрудника,s.КодНепосредственногоРуководителя)))
+            THEN 1 ELSE 0 END AS CanChange,
+            CONVERT(date,GETUTCDATE()) AS Today -- используется также в триггере замещений
+        FROM dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID();
+        """;
+
+    /// <summary>История замещений по одному документу, в том числе при недоступном имени.</summary>
+    internal const string VacationReplacementRows = """
+        SELECT r.КодЗамещенияСотрудников AS Id, r.КодДокумента AS DocumentId,
+               r.КодСотрудникаЗамещаемого AS EmployeeId, r.КодСотрудникаЗамещающего AS DeputyId,
+               s.Сотрудник AS Name, r.От AS [First], r.До AS Until, -- исключительная граница БД
+               r.Примечания AS Notes, r.Изменено AS ChangedAt
+        FROM dbo.ЗамещенияСотрудников r LEFT JOIN dbo.Сотрудники s ON s.КодСотрудника=r.КодСотрудникаЗамещающего
+        WHERE r.КодДокумента=@Document AND @Document>0 AND EXISTS(
+            SELECT 1 FROM dbo.Сотрудники a WHERE a.КодСотрудника=@Actor AND a.SID=SUSER_SID())
+        ORDER BY s.Сотрудник,r.От,r.До,r.КодЗамещенияСотрудников;
+        """;
+
+    /// <summary>Проверка версии и фактического владельца под блокировкой до DML.</summary>
+    internal const string VacationReplacementOriginal = """
+        SELECT COUNT(*) FROM dbo.ЗамещенияСотрудников WITH(UPDLOCK,HOLDLOCK)
+        WHERE КодЗамещенияСотрудников=@Id AND КодДокумента=@Document AND КодСотрудникаЗамещаемого=@Employee
+          AND КодСотрудникаЗамещающего=@Deputy AND Изменено=@Stamp AND От=@OldStart AND До=@OldUntil AND Примечания=@Note;
+        """;
+
+    /// <summary>Первичный ключ новой записи не извлекается через IDENTITY за границей INSTEAD OF.</summary>
+    internal const string VacationReplacementAllowed = """
+        SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM dbo.Сотрудники s WHERE s.КодСотрудника=@Deputy AND s.Состояние BETWEEN 0 AND 2
+             AND (s.Login<>'' OR EXISTS(SELECT 1 FROM dbo.Сотрудники x
+                WHERE x.КодОбщегоСотрудника=s.КодСотрудника AND x.Login<>'')))
+          AND NOT EXISTS (
+            SELECT 1 FROM dbo.ЗамещенияСотрудников WITH(UPDLOCK,HOLDLOCK)
+            WHERE КодСотрудникаЗамещаемого=@Employee AND КодСотрудникаЗамещающего=@Deputy
+              AND (@Id IS NULL OR КодЗамещенияСотрудников<>@Id) AND От<@Until AND До>@Start)
+          THEN 1 ELSE 0 END;
+        """;
+
+    /// <summary>Одна новая строка с подтверждённым постоянным ID архива.</summary>
+    internal const string VacationReplacementInsert = """
+        INSERT dbo.ЗамещенияСотрудников(КодДокумента,КодСотрудникаЗамещаемого,КодСотрудникаЗамещающего,От,До,Примечания)
+        VALUES (@Document,@Employee,@Deputy,@Start,@Until,@Note);
+        """;
+
+    /// <summary>Изменяются только допустимые границы. Сотрудник и причина остаются прежними.</summary>
+    internal const string VacationReplacementUpdate = """
+        UPDATE dbo.ЗамещенияСотрудников SET От=@Start,До=@Until
+        WHERE КодЗамещенияСотрудников=@Id AND КодДокумента=@Document AND КодСотрудникаЗамещаемого=@Employee
+          AND КодСотрудникаЗамещающего=@Deputy AND Изменено=@Stamp AND От=@OldStart AND До=@OldUntil;
+        """;
+
+    /// <summary>Только ещё не начавшееся замещение. Действующее сокращается обычным UPDATE.</summary>
+    internal const string VacationReplacementDelete = """
+        DELETE dbo.ЗамещенияСотрудников
+        WHERE КодЗамещенияСотрудников=@Id AND КодДокумента=@Document AND КодСотрудникаЗамещаемого=@Employee
+          AND КодСотрудникаЗамещающего=@Deputy AND Изменено=@Stamp AND От=@OldStart AND До=@OldUntil
+          AND От>CONVERT(date,GETUTCDATE());
+        """;
+
+    #endregion
+
+    #region ElectronicFormRemoval
+
+    /// <summary>Удаление только ЭФ при подтверждённом сохранении карточки. Без изображений этот путь закрыт.</summary>
+    internal const string DeleteElectronicForm = """
+        IF NOT EXISTS (SELECT 1 FROM dbo.vwИзображенияДокументов WITH(UPDLOCK,HOLDLOCK) WHERE КодДокумента=@Id)
+          OR EXISTS (SELECT 1 FROM dbo.vwИзображенияДокументов WITH(UPDLOCK,HOLDLOCK)
+                     WHERE КодДокумента=@Id AND КодПечатнойФормы IS NOT NULL)
+          OR EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов WITH(HOLDLOCK)
+                     WHERE КодДокументаОснования=@Id OR КодДокументаВытекающего=@Id)
+          OR EXISTS (SELECT 1 FROM dbo.ПодписиДокументов WITH(HOLDLOCK)
+                     WHERE КодДокумента=@Id AND КодИзображенияДокумента IS NULL)
+        BEGIN RAISERROR(N'Состав документа не позволяет удалить электронную форму.',16,1); RETURN; END;
+        DELETE dbo.vwДокументыДанные WHERE КодДокумента=@Id AND Изменено=@Stamp AND EXISTS(
+            SELECT 1 FROM dbo.vwДокументы WHERE КодДокумента=@Id AND КодТипаДокумента=@Type);
         """;
 
     #endregion

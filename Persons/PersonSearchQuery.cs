@@ -32,6 +32,10 @@ public sealed record PersonSearchQuery
     public int? Link { get; init; }
     /// <summary>Направление связи.</summary>
     public int? LinkType { get; init; }
+    /// <summary>Необязательная внешняя дата действия связи лиц. Независима от даты самой карточки.</summary>
+    public DateTime? LinkValidAt { get; init; }
+    /// <summary>Параметр подписи связи. Для первой подписи укажите 1.</summary>
+    public int? SignType { get; init; }
     /// <summary>Дата действия календаря без времени.</summary>
     public DateTime? ValidAt { get; init; }
     /// <summary>Признак рассылки.</summary>
@@ -91,6 +95,8 @@ public sealed record PersonSearchQuery
         CustomsUnion = IsLocked("PersonTUnion") ? CustomsUnion : null,
         Link = IsLocked("PersonLink") ? Link : null,
         LinkType = IsLocked("PersonLinkType") ? LinkType : null,
+        LinkValidAt = IsLocked("PersonLinkValidAt") ? LinkValidAt : null,
+        SignType = IsLocked("PersonSignType") ? SignType : null,
         ValidAt = IsLocked("PersonValidAt") || IsLocked("PersonValidAtTicks") ? ValidAt : null,
         ForSend = IsLocked("PersonForSend") ? ForSend : null,
         AdvancedSearch = IsLocked("PersonAdvSearch") ? AdvancedSearch : null,
@@ -116,7 +122,7 @@ public sealed record PersonSearchQuery
             else if (initial.Key == "PersonCheck") ValidateMask(InitialInt(initial.Key), 3, initial.Key);
             else if (initial.Key is "PersonAllBProject" or "PersonSubThemes" or "PersonSubBProject" or "PersonTUnion")
                 ValidateMask(InitialInt(initial.Key), 1, initial.Key);
-            else if (initial.Key == "PersonValidAt") _ = ParseDate(initial.Value);
+            else if (initial.Key is "PersonValidAt" or "PersonLinkValidAt") _ = ParseDate(initial.Value);
             else if (initial.Key == "PersonValidAtTicks")
             {
                 if (!long.TryParse(initial.Value, NumberStyles.None, CultureInfo.InvariantCulture, out _))
@@ -132,6 +138,9 @@ public sealed record PersonSearchQuery
         if (HowSearch is not (1 or 2)) throw new FormatException("Неверный способ поиска.");
         if (AllBusinessProject is not (null or 0 or 1)) throw new FormatException("Неверный признак всех проектов.");
         if (CustomsUnion is not (null or 0 or 1)) throw new FormatException("Неверный признак таможенного союза.");
+        if (LinkValidAt < new DateTime(1753, 1, 1) || SignType is not (null or 1) ||
+            (LinkValidAt.HasValue || SignType.HasValue) && (Link is not > 0 || LinkType is not (1 or 2)))
+            throw new FormatException("Неверное ограничение связи лиц.");
         if (LinkType is not (null or 1 or 2 or 21 or 22 or 31 or 32 or 41 or 42))
             throw new FormatException("Неверный тип связи.");
         if (AdvancedSearch is not (null or 1 or 2 or 3 or 4)) throw new FormatException("Неверный расширенный поиск.");
@@ -156,8 +165,8 @@ public sealed record PersonSearchQuery
         parameters.Add("PersonTUnion", CustomsUnion);
         parameters.Add("PersonLink", Link);
         parameters.Add("PersonLinkType", LinkType);
-        parameters.Add("PersonLinkValidAt", null);
-        parameters.Add("PersonSignType", null);
+        parameters.Add("PersonLinkValidAt", LinkValidAt?.Date);
+        parameters.Add("PersonSignType", SignType);
         parameters.Add("PersonValidAt", ValidAt?.Date);
         parameters.Add("PersonForSend", ForSend);
         parameters.Add("PersonAdvSearch", AdvancedSearch);

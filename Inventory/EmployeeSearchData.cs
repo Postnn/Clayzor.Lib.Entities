@@ -81,6 +81,30 @@ public static class EmployeeSearchData
         }).ToArray();
     }
 
+    private sealed class Candidate
+    {
+        public int Id { get; set; }
+        public bool Colleague { get; set; }
+    }
+
+    /// <summary>Уточнение результата процедуры по лицу заказчика, наличию логина и коллегам. Применяется до показа страницы.</summary>
+    public static async Task<IReadOnlyList<EmployeeSearchRow>> FilterCandidatesAsync(DbManager users,
+        IReadOnlyList<EmployeeSearchRow> rows,bool requireLogin,bool colleaguesFirst,int? company,
+        CancellationToken ct=default)
+    {
+        if (company is <=0) return [];
+        if (!requireLogin && !colleaguesFirst && company==null) return rows;
+        Dictionary<int,bool> allowed=[];
+        foreach (var ids in rows.Select(x=>x.Id).Distinct().Chunk(1000))
+        {
+            var candidates=await users.QueryRequiredAsync<Candidate>(SQLQueries.EmployeeCandidates,
+                new { Ids=ids,Login=requireLogin,Company=company },ct);
+            foreach (var item in candidates) allowed.Add(item.Id,item.Colleague);
+        }
+        // Вход уже упорядочен по ФИО. OrderBy сохраняет порядок внутри каждого приоритета.
+        return rows.Where(row=>allowed.ContainsKey(row.Id)).OrderByDescending(row=>colleaguesFirst && allowed[row.Id]).ToArray();
+    }
+
     private static bool HasDamagedName(string? name) => name?.Contains("??", StringComparison.Ordinal) == true;
 
     private static string DirectoryLabel(int id, Dictionary<int, EmployeeSearchName> directory)
