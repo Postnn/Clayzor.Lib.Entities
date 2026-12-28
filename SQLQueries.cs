@@ -75,9 +75,12 @@ public static class SQLQueries
             END TRY
             BEGIN CATCH
                 IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
-                DECLARE @message nvarchar(2048);
-                SET @message=ERROR_MESSAGE();
-                RAISERROR(N'%s',16,1,@message);
+                DECLARE @message nvarchar(2048), @number int;
+                SELECT @message=ERROR_MESSAGE(), @number=ERROR_NUMBER();
+                IF @number IN (229,230)
+                    RAISERROR(N'[SQL %d] %s',16,1,@number,@message);
+                ELSE
+                    RAISERROR(N'%s',16,1,@message);
             END CATCH
             """;
     }
