@@ -43,6 +43,19 @@ public enum ResidenceAction
 /// <summary>Чтение справочника и личных настроек из разных подключений.</summary>
 public sealed class ResidenceData(DbManager people, DbManager users, int actor)
 {
+    /// <summary>Разрешения на исходную таблицу для редактора.</summary>
+    public static Task<TablePermissions> PermissionsAsync(DbManager db, CancellationToken ct) =>
+        TablePermissions.ReadAsync(db, "dbo.МестаХранения", ct);
+
+    /// <summary>Оценивает нужное право отдельно для каждой операции.</summary>
+    public static bool Allows(TablePermissions access, ResidenceAction action) => action switch
+    {
+        ResidenceAction.Child or ResidenceAction.Copy => access.CanInsert,
+        ResidenceAction.Delete => access.CanDelete,
+        ResidenceAction.Reparent or ResidenceAction.Reorder or ResidenceAction.Rename => access.CanUpdate,
+        _ => false
+    };
+
     /// <summary>Запрещает недопустимые перемещения независимо от UI.</summary>
     public static bool CanMove(Residence row, Residence? target, bool sort) =>
         row.Parent > 0 && target != null && target.Id != row.Id && (target.L < row.L || target.L > row.R) &&
@@ -71,6 +84,8 @@ public sealed class ResidenceData(DbManager people, DbManager users, int actor)
             _ => row.Parent
         };
         ct.ThrowIfCancellationRequested();
+        if (!Allows(await PermissionsAsync(people,ct),action))
+            throw new FormatException("Недостаточно прав для изменения места хранения.");
         var result = await people.ExecuteWriteScalarAsync<int>(SQLQueries.ResidenceChange(action), new
         {
             Actor = actor, row.Id, row.L, row.R, row.Parent, row.Stamp, OldName = row.Name, Name = name,

@@ -137,6 +137,199 @@ public static class SQLQueries
         FROM dbo.Ресурсы r WHERE r.КодРесурса IN @Choices AND {ResourceScopePredicate} AND {ResourcePersonPredicate}
         """;
 
+    /// <summary>Эффективные разрешения в текущей базе. NULL и неизвестный объект запрещают изменение.</summary>
+    internal const string TableAccess = """
+        SELECT CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(@BrowseSource,'OBJECT','SELECT'),0)) CanBrowse,
+               CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(@TableName,'OBJECT','SELECT'),0)) CanSelect,
+               CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(@TableName,'OBJECT','INSERT'),0)) CanInsert,
+               CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(@TableName,'OBJECT','UPDATE'),0)) CanUpdate,
+               CONVERT(bit,ISNULL(HAS_PERMS_BY_NAME(@TableName,'OBJECT','DELETE'),0)) CanDelete
+        """;
+
+    /// <summary>Корни и организации проверяются пакетно до получения данных.</summary>
+    private const string ProjectScope = """
+        DECLARE @roots TABLE(Id int PRIMARY KEY,L int,R int);
+        INSERT @roots SELECT КодБизнесПроекта,L,R FROM dbo.vwБизнесПроекты WHERE КодБизнесПроекта IN @RootIds;
+        IF @@ROWCOUNT<>@RootCount OR @Actor<=0
+        BEGIN RAISERROR(N'Недоступная область проектов.',16,1); RETURN; END;
+        IF @OrgCount>0 AND (SELECT COUNT(*) FROM dbo.vwЛица WHERE КодЛица IN @OrgIds AND ТипЛица=1)<>@OrgCount
+        BEGIN RAISERROR(N'Недоступная организация.',16,1); RETURN; END;
+        """;
+
+    /// <summary>Чтение через DS_person. Фрагмент фильтра поступает только от серверного построителя ClayTree.</summary>
+    internal static string ReadProjects(BProjects.ProjectRead mode, bool audit, string? predicate)
+    {
+        var target = mode switch
+        {
+            BProjects.ProjectRead.Similar => "CHARINDEX(@Phrase,Name)>0",
+            BProjects.ProjectRead.Reopen => "VisibleParent IS NULL OR VisibleParent IN @Ids OR Id IN @Ids",
+            BProjects.ProjectRead.Level => "ISNULL(VisibleParent,0)=@Id",
+            BProjects.ProjectRead.Selected or BProjects.ProjectRead.Path => "Id IN @Ids",
+            BProjects.ProjectRead.Branch => "EXISTS (SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R)",
+            BProjects.ProjectRead.Parents => "(@Id=0 OR NOT EXISTS(SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R))",
+            BProjects.ProjectRead.Filter => string.IsNullOrWhiteSpace(predicate) ? "1=1" : predicate,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        var limit = mode == BProjects.ProjectRead.Filter ? "TOP (100)" : "";
+        var paths = mode is BProjects.ProjectRead.Path or BProjects.ProjectRead.Filter or BProjects.ProjectRead.Similar or BProjects.ProjectRead.Reopen
+            ? "OR EXISTS(SELECT 1 FROM Hits h WHERE h.L BETWEEN n.L AND n.R)" : "";
+        var auditFields = audit ? ", b.Изменил ChangedBy, b.Изменено Stamp" : "";
+        var table = audit ? "JOIN dbo.БизнесПроекты b ON b.КодБизнесПроекта=v.КодБизнесПроекта AND b.Закрыт=0" : "";
+        return ProjectScope + $"""
+
+            ;WITH Area AS (
+                SELECT v.КодБизнесПроекта Id, v.БизнесПроект Name, v.Parent, v.L, v.R,
+                    CONVERT(nvarchar(12),v.КодБизнесПроекта)+N' '+v.БизнесПроект QuickText {auditFields}
+                FROM dbo.vwБизнесПроекты v {table}
+                WHERE (@RootCount=0 OR EXISTS (SELECT 1 FROM @roots r WHERE v.L>=r.L AND v.R<=r.R))
+                  AND (@Filter=0 OR (SELECT COUNT(*) FROM dbo.vwЛица o
+                      WHERE o.ТипЛица=1 AND o.КодБизнесПроекта=v.КодБизнесПроекта AND (@OrgCount=0 OR o.КодЛица IN @OrgIds))
+                      BETWEEN CASE WHEN @OrgCount=0 THEN 0 WHEN @All=1 THEN @OrgCount ELSE 1 END
+                      AND CASE WHEN @OrgCount=0 THEN 0 ELSE @OrgCount END)
+            ), Nodes AS (
+                SELECT a.*, parentRow.Id VisibleParent
+                FROM Area a LEFT JOIN Area parentRow ON parentRow.Id=a.Parent AND parentRow.L<a.L AND parentRow.R>a.R
+            ), Hits AS (
+                SELECT {limit} n.Id,n.L,COUNT(*) OVER() Total FROM Nodes n WHERE ({target})
+                {(mode == BProjects.ProjectRead.Filter ? "ORDER BY n.L" : "")}
+            )
+            SELECT n.*, CAST(CASE WHEN m.Id IS NULL THEN 0 ELSE 1 END AS bit) Match, m.Total,
+              CAST(CASE WHEN EXISTS (SELECT 1 FROM Nodes c WHERE c.VisibleParent=n.Id) THEN 1 ELSE 0 END AS bit) HasChildren
+            FROM Nodes n LEFT JOIN Hits m ON m.Id=n.Id WHERE m.Id IS NOT NULL {paths}
+            ORDER BY n.L
+            """;
+    }
+
+    /// <summary>Поиск целой фразы с правилами сравнения из V4.</summary>
+    internal const string ProjectQuick = """
+        (CONVERT(varchar(12),Id)=@Phrase OR
+         Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(Name))
+           LIKE @Prefix+REPLACE(REPLACE(REPLACE(Инвентаризация.dbo.fn_ReplaceRusLat(
+            Инвентаризация.dbo.fn_ReplaceKeySymbols(@Phrase)), '[','[[]'),'%','[%]'),'_','[_]')+'%')
+        """;
+
+    /// <summary>Совместимый с ASMX поиск без ограничения количества.</summary>
+    internal const string ProjectSoapSearch = """
+        DECLARE @pattern varchar(100);
+        SET @pattern=Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(@Text))+'%';
+        SELECT КодБизнесПроекта FROM dbo.vwБизнесПроекты
+        WHERE @Actor>0 AND (COALESCE(@pattern,'')='' OR
+          Инвентаризация.dbo.fn_ReplaceRusLat(Инвентаризация.dbo.fn_ReplaceKeySymbols(БизнесПроект)) LIKE @pattern)
+        ORDER BY БизнесПроект,КодБизнесПроекта
+        """;
+
+    /// <summary>Состояние клиента. Пустое значение перекрывает общий профиль.</summary>
+    internal const string ProjectStateRead = """
+        SELECT TOP (1) ISNULL(Значение,'') FROM dbo.vwНастройки
+        WHERE @Actor>0 AND Параметр='BProjectTreeState' AND КодНастройкиОбщей=0
+          AND КодНастройкиКлиента IN (0,@Clid) ORDER BY КодНастройкиКлиента DESC
+        """;
+
+    /// <summary>Только личное состояние бизнес-проектов.</summary>
+    internal const string ProjectStateSave = """
+        INSERT dbo.vwНастройки(КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение)
+        SELECT @Clid,0,'BProjectTreeState',@Value WHERE @Actor>0
+        """;
+
+    /// <summary>Единая проверка версий и ветви под блокировками до изменения. Дерево обслуживают штатные триггеры.</summary>
+    internal static string ChangeProject(BProjects.ProjectAction action)
+    {
+        var permission = action switch
+        {
+            BProjects.ProjectAction.Create or BProjects.ProjectAction.Copy => "INSERT",
+            BProjects.ProjectAction.Close => "DELETE",
+            _ => "UPDATE"
+        };
+        var command = action switch
+        {
+            BProjects.ProjectAction.Create or BProjects.ProjectAction.Copy => """
+                INSERT dbo.БизнесПроекты(БизнесПроект,Parent) VALUES (@Name,@Parent);
+                SET @Result=CONVERT(int,SCOPE_IDENTITY());
+                """,
+            BProjects.ProjectAction.Edit => """
+                IF ISNULL(@Parent,0)=ISNULL(@OldParent,0)
+                    UPDATE dbo.БизнесПроекты SET БизнесПроект=@Name WHERE КодБизнесПроекта=@Id;
+                ELSE
+                    UPDATE dbo.БизнесПроекты SET БизнесПроект=@Name,Parent=@Parent WHERE КодБизнесПроекта=@Id;
+                """,
+            BProjects.ProjectAction.Move => "UPDATE dbo.БизнесПроекты SET Parent=@Parent WHERE КодБизнесПроекта=@Id;",
+            BProjects.ProjectAction.Sort => "UPDATE dbo.БизнесПроекты SET L=@TargetL WHERE КодБизнесПроекта=@Id;",
+            BProjects.ProjectAction.Close => """
+                IF ISNULL(HAS_PERMS_BY_NAME('dbo.БизнесПроекты','OBJECT','UPDATE'),0)<>1
+                    RAISERROR(N'Недостаточно прав для закрытия.',16,1);
+                DECLARE @branch TABLE(Id int PRIMARY KEY);
+                INSERT @branch SELECT n.value('@id','int') FROM @Selected.nodes('/p') x(n);
+                IF EXISTS(SELECT КодБизнесПроекта FROM dbo.БизнесПроекты WITH(UPDLOCK,HOLDLOCK)
+                    WHERE L>=@L AND R<=@R AND Закрыт=0 EXCEPT SELECT Id FROM @branch)
+                  OR EXISTS(SELECT Id FROM @branch EXCEPT SELECT КодБизнесПроекта FROM dbo.vwБизнесПроекты WHERE L>=@L AND R<=@R)
+                    RAISERROR(N'Состав ветви изменился.',16,1);
+                UPDATE dbo.БизнесПроекты SET Закрыт=1 WHERE L>=@L AND R<=@R AND Закрыт=0;
+                IF @@ROWCOUNT<>(SELECT COUNT(*) FROM @branch) OR EXISTS
+                   (SELECT Id FROM @branch EXCEPT SELECT КодБизнесПроекта FROM dbo.БизнесПроекты WHERE Закрыт=1)
+                    RAISERROR(N'Закрытие не подтверждено.',16,1);
+                """,
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        return $"""
+            SET XACT_ABORT ON;
+            SET NOCOUNT ON;
+            BEGIN TRY
+              BEGIN TRANSACTION;
+              IF ISNULL(HAS_PERMS_BY_NAME('dbo.БизнесПроекты','OBJECT','{permission}'),0)<>1
+                RAISERROR(N'Право на операцию отозвано.',16,1);
+              DECLARE @Result int, @Selected xml, @similar xml;
+              SELECT @Result=@Id, @Selected=@BranchXml, @similar=@Confirmed;
+              DECLARE @visible TABLE(Id int PRIMARY KEY,L int,R int);
+              INSERT @visible SELECT p.КодБизнесПроекта,p.L,p.R
+              FROM dbo.БизнесПроекты p WITH(UPDLOCK,HOLDLOCK)
+              JOIN dbo.vwБизнесПроекты v ON v.КодБизнесПроекта=p.КодБизнесПроекта
+              WHERE @Actor>0 AND p.Закрыт=0 AND (@RootCount=0 OR EXISTS
+                (SELECT 1 FROM dbo.vwБизнесПроекты r WHERE r.КодБизнесПроекта IN @RootIds AND p.L>=r.L AND p.R<=r.R));
+              IF @Actor<=0 OR (SELECT COUNT(*) FROM @visible WHERE Id IN @RootIds)<>@RootCount
+                OR (@Id>0 AND NOT EXISTS(SELECT 1 FROM @visible v JOIN dbo.БизнесПроекты p ON p.КодБизнесПроекта=v.Id
+                  WHERE v.Id=@Id AND v.L=@L AND v.R=@R AND p.Изменено=@Stamp AND ISNULL(p.Parent,0)=ISNULL(@OldParent,0)
+                    AND p.БизнесПроект=@Original))
+                OR (@Target>0 AND NOT EXISTS(SELECT 1 FROM @visible v JOIN dbo.БизнесПроекты p ON p.КодБизнесПроекта=v.Id
+                    WHERE v.Id=@Target AND v.L=@TargetL AND v.R=@TargetR AND p.Изменено=@TargetStamp))
+                OR (@RootCount>0 AND @ChangingParent=1 AND (@Parent IS NULL OR @Id IN @RootIds))
+                OR (@ChangingParent=1 AND @Id>0 AND @Creating=0 AND @TargetL BETWEEN @L AND @R)
+                RAISERROR(N'Изменились данные или область доступа. Обновите дерево.',16,1);
+              IF @CheckName=1 AND (NULLIF(LTRIM(RTRIM(@Name)),'') IS NULL OR
+                  CONVERT(nvarchar(100),CONVERT(varchar(50),@Name)) COLLATE Latin1_General_BIN2<>@Name COLLATE Latin1_General_BIN2)
+                RAISERROR(N'Проверьте длину и кодировку названия.',16,1);
+              IF @CheckName=1 AND EXISTS(SELECT v.Id FROM @visible v JOIN dbo.БизнесПроекты p ON p.КодБизнесПроекта=v.Id
+                    WHERE (@Creating=1 OR v.Id<>@Id) AND CHARINDEX(@Name,p.БизнесПроект)>0
+                    EXCEPT SELECT n.value('@id','int') FROM @similar.nodes('/p') x(n))
+                RAISERROR(N'Обновите список похожих проектов.',16,1);
+              IF @Sorting=1 AND NOT EXISTS(SELECT 1 FROM dbo.БизнесПроекты t
+                   WHERE t.КодБизнесПроекта=@Target AND ISNULL(t.Parent,0)=ISNULL(@OldParent,0))
+                 RAISERROR(N'Изменилась группа соседних проектов.',16,1);
+              {command}
+              IF @Result IS NULL OR (@Closing=0 AND NOT EXISTS(
+                  SELECT 1 FROM dbo.БизнесПроекты p LEFT JOIN dbo.БизнесПроекты a ON a.КодБизнесПроекта=p.Parent
+                  WHERE p.КодБизнесПроекта=@Result AND p.Закрыт=0 AND p.БизнесПроект=@Name
+                   AND ISNULL(p.Parent,0)=ISNULL(@Parent,0) AND p.R>p.L
+                   AND (p.Parent IS NULL OR (a.L<p.L AND a.R>p.R))
+                   AND (@Sorting=0 OR p.L<>@L AND EXISTS (SELECT 1 FROM dbo.БизнесПроекты t
+                     WHERE t.КодБизнесПроекта=@Target AND
+                        ((@L<@TargetL AND p.L>t.R) OR (@L>@TargetL AND p.R<t.L))))))
+                RAISERROR(N'Результат операции не подтверждён.',16,1);
+              IF @Closing=0 AND EXISTS (SELECT 1 FROM dbo.БизнесПроекты c
+                    JOIN dbo.БизнесПроекты a ON a.КодБизнесПроекта=c.Parent
+                    WHERE c.Закрыт=0 AND (c.L<=a.L OR c.R>=a.R OR c.L>=c.R))
+                RAISERROR(N'Нарушена вложенность проектов.',16,1);
+              COMMIT TRANSACTION;
+              SELECT @Result;
+            END TRY
+            BEGIN CATCH
+              IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+              DECLARE @message nvarchar(2048);
+              SET @message=ERROR_MESSAGE();
+              RAISERROR(N'%s',16,1,@message);
+            END CATCH
+            """;
+    }
+
     // DS_person. Сохраняем размер выходного varchar(50) из GetCaption.
     internal const string PersonSoapCaption = """
         SELECT CONVERT(varchar(50), Кличка) AS Value
