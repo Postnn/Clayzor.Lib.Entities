@@ -70,6 +70,8 @@ public class ProjectDirectory(DbManager people, DbManager users)
         {
             Actor=actor, RootIds=area.Roots, RootCount=area.Roots.Length, Id=row?.Id ?? 0,
             Original=row?.Name, L=row?.L, R=row?.R, Stamp=row?.Stamp, OldParent=row?.Parent,
+            DropId=command.DropTarget?.Id, DropL=command.DropTarget?.L, DropR=command.DropTarget?.R,
+            DropStamp=command.DropTarget?.Stamp, command.After,
             Target=target?.Id, TargetL=target?.L, TargetR=target?.R, TargetStamp=target?.Stamp,
             Parent=parent, ChangingParent=creating || command.Action != ProjectAction.Close && row?.Parent != parent,
             Name=command.Name.Trim(), CheckName=creating || command.Action==ProjectAction.Edit && command.Name.Trim()!=row?.Name,

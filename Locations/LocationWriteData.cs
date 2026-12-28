@@ -97,7 +97,15 @@ public static class LocationWriteData
     }
 
     /// <summary>Переподчиняет расположение с проверкой snapshot, циклов и уникальности названия.</summary>
-    public static Task<bool> ReparentAsync(DbManager db, int id, int? parentId, CancellationToken ct)
+    public static Task<bool> ReparentAsync(DbManager db, int id, int? parentId, CancellationToken ct) =>
+        ReparentCoreAsync(db,id,parentId,null,null,ct);
+
+    /// <summary>Проверяет узлы жеста в транзакции до изменения родителя.</summary>
+    public static Task<bool> ReparentAsync(DbManager db, LocationTreeRow source, LocationTreeRow? parent, CancellationToken ct) =>
+        ReparentCoreAsync(db,source.Id,parent?.Id,source,parent,ct);
+
+    private static Task<bool> ReparentCoreAsync(DbManager db, int id, int? parentId, LocationTreeRow? source,
+        LocationTreeRow? destination, CancellationToken ct)
     {
         if (id <= 0)
             throw new LocationRuleException("Корневое расположение нельзя переместить.");
@@ -109,6 +117,16 @@ public static class LocationWriteData
                 SQLQueries.SELECT_LocationDetails, new { Id = id }, token);
             if (current is null)
                 throw new LocationRuleException("Расположение не найдено. Обновите дерево.");
+            if (source != null)
+            {
+                foreach (var row in new[] { source, destination }.OfType<LocationTreeRow>())
+                {
+                    if (await Scalar<int>(connection,transaction,SQLQueries.LocationUnchanged,
+                        new { row.Id,row.ParentId,L=row.Left,R=row.Right },token)!=1)
+                        throw new LocationRuleException("Положение узла изменилось. Обновите дерево.");
+                }
+                if (current.ParentId == parentId) throw new LocationRuleException("Узел уже находится в указанной группе.");
+            }
             if (current.ParentId == parentId) return true;
             await RequireMovableAsync(connection, transaction, current, token);
             if (parentId is not null)
@@ -127,6 +145,47 @@ public static class LocationWriteData
                 transaction, cancellationToken: token));
             if (affected != 1)
                 throw new LocationRuleException("Расположение было изменено другим пользователем. Обновите дерево.");
+            if (source != null && await Scalar<int>(connection,transaction,SQLQueries.LocationOrderValid,
+                new { Id=id,ParentId=parentId,Width=source.Right-source.Left },token)!=1)
+                throw new LocationRuleException("Новый родитель не подтверждён. Перенос отменён.");
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Переставляет только относительно тех узлов, которые видел пользователь до подтверждения.</summary>
+    public static Task<bool> ReorderAsync(DbManager db, LocationTreeRow source, LocationTreeRow target,
+        LocationTreeRow anchor, bool after, CancellationToken ct)
+    {
+        const string changed = "Состав группы изменился. Проверьте обновлённое дерево.";
+        if (source.Id <= 0 || target.Id <= 0 || anchor.Id <= 0 || source.Id == target.Id ||
+            source.ParentId != target.ParentId || source.ParentId != anchor.ParentId || source.Left == anchor.Left)
+            throw new LocationRuleException(changed);
+        return WriteAsync(db, async (connection, transaction, token) =>
+        {
+            async Task<LocationTreeRow[]> Read() =>
+                (await connection.QueryWithSqlContextAsync<LocationTreeRow>(new CommandDefinition(
+                    SQLQueries.LocationOrderSnapshot, new { source.ParentId }, transaction, cancellationToken: token))).ToArray();
+            var before = await Read();
+            bool Matches(LocationTreeRow row) => before.Any(x => x.Id == row.Id && x.ParentId == row.ParentId &&
+                x.Left == row.Left && x.Right == row.Right);
+            if (!Matches(source) || !Matches(target) || !Matches(anchor)) throw new LocationRuleException(changed);
+            var expected = before.Select(x => x.Id).ToList();
+            expected.Remove(source.Id);
+            var slot = expected.IndexOf(target.Id) + (after ? 1 : 0);
+            if (slot != Array.FindIndex(before, x => x.Id == anchor.Id)) throw new LocationRuleException(changed);
+            expected.Insert(slot, source.Id);
+            var current = await Single<LocationDetails>(connection, transaction,
+                SQLQueries.SELECT_LocationDetails, new { source.Id }, token);
+            if (current == null || current.ParentId != source.ParentId || current.Left != source.Left || current.Right != source.Right)
+                throw new LocationRuleException(changed);
+            await RequireMovableAsync(connection, transaction, current, token);
+            await connection.ExecuteWithSqlContextAsync(new CommandDefinition(SQLQueries.UPDATE_LocationOrder,
+                new { source.Id, source.ParentId, NewL = anchor.Left, OldL = source.Left }, transaction, cancellationToken: token));
+            var result = await Read();
+            if (!expected.SequenceEqual(result.Select(x => x.Id)) ||
+                await Scalar<int>(connection, transaction, SQLQueries.LocationOrderValid,
+                    new { source.Id, source.ParentId, Width = source.Right - source.Left }, token) != 1)
+                throw new LocationRuleException("База не подтвердила новый порядок. Перестановка отменена.");
             return true;
         }, ct);
     }
@@ -142,7 +201,7 @@ public static class LocationWriteData
                 SQLQueries.SELECT_LocationDetails, new { Id = id }, token);
             if (current is null)
                 throw new LocationRuleException("Расположение не найдено. Обновите дерево.");
-            if (current.Left == newLeft) return true;
+            if (current.Left == newLeft) throw new LocationRuleException("Позиция изменилась. Обновите дерево.");
             await RequireMovableAsync(connection, transaction, current, token);
             await connection.ExecuteWithSqlContextAsync(new CommandDefinition(
                 SQLQueries.UPDATE_LocationOrder,

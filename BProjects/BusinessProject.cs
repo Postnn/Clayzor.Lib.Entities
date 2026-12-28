@@ -101,6 +101,11 @@ public enum ProjectAction
 public sealed record ProjectChange(ProjectAction Action, BusinessProject? Original, BusinessProject? Target,
     string Name, BusinessProject[]? Branch = null, int[]? Duplicates = null)
 {
+    /// <summary>Строка, над которой отпущена мышь, не всегда совпадает с опорным соседом.</summary>
+    public BusinessProject? DropTarget { get; init; }
+    /// <summary>Вставка после исходной цели.</summary>
+    public bool After { get; init; }
+
     /// <summary>Проверяет команду до транзакции. SQL повторно проверяет снимок.</summary>
     public void Validate(ProjectRights rights, ProjectArea area)
     {

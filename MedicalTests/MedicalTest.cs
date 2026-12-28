@@ -15,6 +15,10 @@ public class MedicalTest : Entity
     /// <summary>Независимые значения полей для редактирования без изменения строки грида.</summary>
     public MedicalTest CopyForEdit() => (MedicalTest)MemberwiseClone();
 
+    /// <summary>Повторное открытие после потери ответа выполняет только поиск по имени и типу.</summary>
+    public async Task<int[]> FindInsertCandidatesAsync(DbManager db, CancellationToken ct) =>
+        (await db.QueryRequiredAsync<int>(SQLQueries.MedicalInsertCandidates, new { Name, TestTypeId }, ct)).ToArray();
+
     /// <summary>Идентификатор исследования.</summary>
     [Key]
     [Column(MedA.КодМедицинскогоАнализа)]

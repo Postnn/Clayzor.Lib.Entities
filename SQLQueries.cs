@@ -8,6 +8,13 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>Возможные результаты создания исследования. Совпадение имени само по себе не доказывает авторство.</summary>
+    internal const string MedicalInsertCandidates = """
+        SELECT КодМедицинскогоАнализа FROM dbo.МедицинскиеАнализы
+        WHERE НазваниеАнализа=@Name AND КодТипаМедицинскогоАнализа=@TestTypeId
+        ORDER BY КодМедицинскогоАнализа
+        """;
+
     /// <summary>Доступный снимок мест хранения, DS_person.</summary>
     public const string ResidenceTree = """
         SELECT КодМестаХранения Id, МестоХранения Name, -- ключ и подпись
@@ -308,6 +315,11 @@ public static class SQLQueries
                     WHERE (@Creating=1 OR v.Id<>@Id) AND CHARINDEX(@Name,p.БизнесПроект)>0
                     EXCEPT SELECT n.value('@id','int') FROM @similar.nodes('/p') x(n))
                 RAISERROR(N'Обновите список похожих проектов.',16,1);
+              IF @Sorting=1 AND @DropId IS NOT NULL AND NOT EXISTS(
+                  SELECT 1 FROM @visible v JOIN dbo.БизнесПроекты p ON p.КодБизнесПроекта=v.Id
+                  WHERE v.Id=@DropId AND v.L=@DropL AND v.R=@DropR AND p.Изменено=@DropStamp
+                  AND ISNULL(p.Parent,0)=ISNULL(@OldParent,0))
+                  RAISERROR(N'Изменилась цель перестановки.',16,1);
               IF @Sorting=1 AND NOT EXISTS(SELECT 1 FROM dbo.БизнесПроекты t
                    WHERE t.КодБизнесПроекта=@Target AND ISNULL(t.Parent,0)=ISNULL(@OldParent,0))
                  RAISERROR(N'Изменилась группа соседних проектов.',16,1);
@@ -321,6 +333,21 @@ public static class SQLQueries
                      WHERE t.КодБизнесПроекта=@Target AND
                         ((@L<@TargetL AND p.L>t.R) OR (@L>@TargetL AND p.R<t.L))))))
                 RAISERROR(N'Результат операции не подтверждён.',16,1);
+              IF @Sorting=1 AND @DropId IS NOT NULL AND NOT EXISTS(
+                  SELECT 1 FROM dbo.БизнесПроекты s CROSS JOIN dbo.БизнесПроекты t
+                  WHERE s.КодБизнесПроекта=@Id AND t.КодБизнесПроекта=@DropId AND s.R-s.L=@R-@L
+                    AND ISNULL(t.Parent,0)=ISNULL(@OldParent,0)
+                    AND ((@After=1 AND s.L>t.R) OR (@After=0 AND s.R<t.L))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.БизнесПроекты x WHERE x.Закрыт=0
+                      AND ISNULL(x.Parent,0)=ISNULL(@OldParent,0)
+                      AND ((x.L>s.R AND x.R<t.L) OR (x.L>t.R AND x.R<s.L))))
+                  RAISERROR(N'Позиция относительно цели не подтверждена.',16,1);
+              IF @Closing=0 AND EXISTS (
+                  SELECT 1 FROM dbo.БизнесПроекты s OUTER APPLY
+                    (SELECT TOP 1 p.КодБизнесПроекта Id FROM dbo.БизнесПроекты p
+                     WHERE p.L<s.L AND p.R>s.R ORDER BY p.L DESC) nearest
+                  WHERE s.КодБизнесПроекта=@Result AND ISNULL(nearest.Id,0)<>ISNULL(s.Parent,0))
+                  RAISERROR(N'Непосредственный родитель проекта не подтверждён.',16,1);
               IF @Closing=0 AND EXISTS (SELECT 1 FROM dbo.БизнесПроекты c
                     JOIN dbo.БизнесПроекты a ON a.КодБизнесПроекта=c.Parent
                     WHERE c.Закрыт=0 AND (c.L<=a.L OR c.R>=a.R OR c.L>=c.R))
@@ -8144,6 +8171,29 @@ ELSE
         UPDATE dbo.vwРасположения SET Parent=@ParentId
         WHERE КодРасположения=@Id
           AND (Parent=@OriginalParentId OR (Parent IS NULL AND @OriginalParentId IS NULL));
+        """;
+
+    /// <summary>Блокирует исходное положение одной ветви до окончания переноса.</summary>
+    internal const string LocationUnchanged = """
+        SELECT COUNT(*) FROM dbo.vwРасположения WITH (UPDLOCK,HOLDLOCK)
+        WHERE КодРасположения=@Id AND L=@L AND R=@R AND ISNULL(Parent,0)=ISNULL(@ParentId,0);
+        """;
+
+    /// <summary>Полный порядок одной группы на время перестановки.</summary>
+    internal const string LocationOrderSnapshot = """
+        SELECT КодРасположения Id, Parent ParentId, L [Left], R [Right]
+        FROM dbo.vwРасположения WITH (UPDLOCK,HOLDLOCK)
+        WHERE Parent=@ParentId OR (Parent IS NULL AND @ParentId IS NULL)
+        ORDER BY L;
+        """;
+
+    /// <summary>Проверка непосредственного родителя, вложенности и ширины ветви.</summary>
+    internal const string LocationOrderValid = """
+        SELECT COUNT(*) FROM dbo.vwРасположения s
+        OUTER APPLY (SELECT TOP 1 p.КодРасположения Id FROM dbo.vwРасположения p
+                     WHERE p.L<s.L AND p.R>s.R ORDER BY p.L DESC) nearest
+        WHERE s.КодРасположения=@Id AND s.R-s.L=@Width
+          AND ISNULL(nearest.Id,0)=ISNULL(@ParentId,0) AND ISNULL(s.Parent,0)=ISNULL(@ParentId,0);
         """;
 
     /// <summary>Изменение порядка расположения по алгоритму legacy с обменом L при движении вниз.</summary>
