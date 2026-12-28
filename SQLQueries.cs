@@ -8,6 +8,132 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>Доступный снимок мест хранения, DS_person.</summary>
+    public const string ResidenceTree = """
+        SELECT КодМестаХранения Id, МестоХранения Name, -- ключ и подпись
+               Parent, L, R, Изменено Stamp, -- положение и версия узла
+               CONVERT(nvarchar(12),КодМестаХранения)+N' '+МестоХранения QuickText -- поиск
+        FROM dbo.МестаХранения WHERE @Actor>0
+        """;
+
+    /// <summary>Условие построено серверным фильтром ClayTree, значения передаются отдельно.</summary>
+    internal static string ResidenceMatches(string predicate) =>
+        $"SELECT Id FROM ({ResidenceTree}) places WHERE {predicate} ORDER BY L";
+
+    /// <summary>Одна команда над текущим снимком. Интервалы обслуживают триггеры справочника.</summary>
+    internal static string ResidenceChange(Tree.ResidenceAction action)
+    {
+        var command = action switch
+        {
+            Tree.ResidenceAction.Rename => "UPDATE dbo.МестаХранения SET МестоХранения=@Name WHERE КодМестаХранения=@Id;",
+            Tree.ResidenceAction.Child or Tree.ResidenceAction.Copy => """
+                INSERT dbo.МестаХранения (МестоХранения,Parent) VALUES (@Name,@Destination);
+                SET @Result=CONVERT(int,SCOPE_IDENTITY());
+                """,
+            Tree.ResidenceAction.Delete => """
+                IF EXISTS(SELECT 1 FROM dbo.МестаХранения WITH (HOLDLOCK) WHERE Parent=@Id)
+                    RAISERROR(N'Сначала перенесите дочерние места.',16,1);
+                DELETE dbo.МестаХранения WHERE КодМестаХранения=@Id;
+                """,
+            Tree.ResidenceAction.Reparent => "UPDATE dbo.МестаХранения SET Parent=@Destination WHERE КодМестаХранения=@Id;",
+            Tree.ResidenceAction.Reorder => "UPDATE dbo.МестаХранения SET L=@TargetL WHERE КодМестаХранения=@Id;",
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        return $"""
+            SET XACT_ABORT ON;
+            SET NOCOUNT ON;
+            BEGIN TRY
+                BEGIN TRANSACTION;
+                DECLARE @Result int;
+                SET @Result=@Id;
+                IF @Actor<=0 OR NOT EXISTS (
+                    SELECT 1 FROM dbo.МестаХранения WITH (UPDLOCK,HOLDLOCK)
+                    WHERE КодМестаХранения=@Id AND L=@L AND R=@R AND МестоХранения=@OldName
+                    AND ISNULL(Parent,0)=ISNULL(@Parent,0) AND Изменено=@Stamp)
+                    RAISERROR(N'Узел изменился. Обновите дерево.',16,1);
+                IF @Target IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM dbo.МестаХранения WITH (UPDLOCK,HOLDLOCK)
+                    WHERE КодМестаХранения=@Target AND L=@TargetL AND R=@TargetR
+                      AND L NOT BETWEEN @L AND @R AND Изменено=@TargetStamp)
+                    RAISERROR(N'Изменилась целевая ветвь.',16,1);
+                {command}
+                IF @Result IS NULL OR (@Deleting=1 AND EXISTS (
+                    SELECT 1 FROM dbo.МестаХранения WHERE КодМестаХранения=@Id))
+                    OR (@Deleting=0 AND NOT EXISTS (
+                    SELECT 1 FROM dbo.МестаХранения s LEFT JOIN dbo.МестаХранения p ON p.КодМестаХранения=s.Parent
+                    WHERE s.КодМестаХранения=@Result AND s.МестоХранения=@Name
+                      AND ISNULL(s.Parent,0)=ISNULL(@Destination,0) AND s.R>s.L
+                      AND (s.Parent IS NULL OR (p.L<s.L AND p.R>s.R))
+                      AND (@Sorting=0 OR s.L<>@L)))
+                    RAISERROR(N'Изменение не подтверждено.',16,1);
+                IF EXISTS (SELECT boundary FROM (
+                    SELECT L AS boundary FROM dbo.МестаХранения UNION ALL SELECT R FROM dbo.МестаХранения
+                    ) bounds GROUP BY boundary HAVING COUNT(*)>1)
+                    RAISERROR(N'Нарушен порядок ветвей.',16,1);
+                COMMIT TRANSACTION;
+                SELECT @Result;
+            END TRY
+            BEGIN CATCH
+                IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+                DECLARE @message nvarchar(2048);
+                SET @message=ERROR_MESSAGE();
+                RAISERROR(N'%s',16,1,@message);
+            END CATCH
+            """;
+    }
+
+    /// <summary>Разрешённые серверные правила дерева. Текст из каталога не выполняется.</summary>
+    internal static string ResidenceCondition(Tree.ResidencePredicate predicate) => predicate switch
+    {
+        Tree.ResidencePredicate.Branch => "R > L + 1",
+        Tree.ResidencePredicate.Leaf => "R = L + 1",
+        _ => throw new FormatException("Неизвестный вид условия.")
+    };
+
+    /// <summary>Подпись и тип хранятся в общем каталоге Инвентаризации.</summary>
+    internal const string ResidenceChoices = SELECT_StoreQueryChoices;
+
+    /// <summary>Путь доступного узла.</summary>
+    internal const string ResidenceCaption = """
+        SELECT dbo.fn_Tree_МестаХранения_FullPath(@Id,1) -- полный путь
+        FROM dbo.МестаХранения WHERE КодМестаХранения=@Id AND @Actor>0
+        """;
+
+    /// <summary>Нормализация V3 на DS_user.</summary>
+    internal const string ResidencePattern = """
+        DECLARE @v nvarchar(max)
+        SET @v=LTRIM(RTRIM(dbo.fn_ReplaceKeySymbols(dbo.fn_SplitWords(@Text))))
+        WHILE CHARINDEX('  ',@v)>0 SET @v=REPLACE(@v,'  ',' ')
+        SELECT N'%'+REPLACE(@v,' ',N'% ')+N'%' -- шаблон
+        """;
+
+    /// <summary>Первые 25 мест для SOAP.</summary>
+    internal const string ResidenceSearch = """
+        SELECT TOP (25) КодМестаХранения Id, МестоХранения Name -- ключ и название
+        FROM dbo.МестаХранения WHERE @Actor>0 AND МестоХранения LIKE @Pattern
+        ORDER BY МестоХранения, КодМестаХранения
+        """;
+
+    /// <summary>Шаблон текущего пользователя с приоритетом клиента.</summary>
+    internal const string ResidenceTemplate = """
+        SELECT TOP (1) Значение -- список раскрытых ветвей
+        FROM dbo.vwНастройки WHERE КодНастройкиКлиента IN (0,@Clid)
+          AND КодНастройкиОбщей=0 AND Параметр='ResidenceTreeTempl' AND @Actor>0
+        ORDER BY КодНастройкиКлиента DESC
+        """;
+
+    /// <summary>Сохранение раскрытия через штатное представление.</summary>
+    internal const string SaveResidenceTemplate = """
+        INSERT dbo.vwНастройки (КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение)
+        SELECT @Clid,0,'ResidenceTreeTempl',@Value WHERE @Actor>0
+        """;
+
+    /// <summary>Повторная проверка всего выбора с исходными ограничениями.</summary>
+    internal static string ResourceChoicesSql => ResourceArea + $"""
+        SELECT {ResourceProjection}, CAST(1 AS bit) AS TextMatch
+        FROM dbo.Ресурсы r WHERE r.КодРесурса IN @Choices AND {ResourceScopePredicate} AND {ResourcePersonPredicate}
+        """;
+
     // DS_person. Сохраняем размер выходного varchar(50) из GetCaption.
     internal const string PersonSoapCaption = """
         SELECT CONVERT(varchar(50), Кличка) AS Value
@@ -7532,6 +7658,10 @@ ELSE
             ) workers ON workers.КодРасположения=t.КодРасположения
         )
         """;
+
+    /// <summary>Пакетная проверка расположений вне временной выдачи.</summary>
+    internal static string LocationChoices => LocationsTreeScope +
+        " SELECT * FROM ScopeRows WHERE Id IN @Ids ORDER BY Id";
 
     private const string LocationsTreeChildren = """
         CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM ScopeRows child WHERE child.ParentId=n.Id) THEN 1 ELSE 0 END) AS HasChildren

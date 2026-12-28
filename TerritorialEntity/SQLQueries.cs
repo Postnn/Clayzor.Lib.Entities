@@ -128,7 +128,7 @@ internal static class TerritorialEntitySql
     internal static string TreeSelectedIds => ScopedTree + " SELECT Id FROM ScopeRows WHERE Id IN @Ids ORDER BY Id;";
 
     internal static string TreeSelectedBounds => ScopedTree +
-        " SELECT Id, [Left], [Right] FROM ScopeRows WHERE Id IN @Ids;";
+        " SELECT Id, Text, [Left], [Right] FROM ScopeRows WHERE Id IN @Ids;";
 
     internal static string TreeLevel => $"""
         {ScopedTree}

@@ -7,6 +7,14 @@ namespace Clayzor.Lib.Entities.Locations;
 /// <summary>Read-only доступ Search к расположениям и связанным спискам.</summary>
 public static class LocationSearchData
 {
+    /// <summary>Проверяет выбранные узлы по тому же представлению, что и дерево.</summary>
+    public static async Task<LocationTreeRow[]> ChoicesAsync(DbManager db, int[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        if (ids.Length > 1000) throw new FormatException("Слишком много расположений.");
+        return (await db.QueryRequiredAsync<LocationTreeRow>(SQLQueries.LocationChoices, new { Ids = ids }, ct)).ToArray();
+    }
+
     /// <summary>Загружает видимый уровень дерева.</summary>
     public static Task<IEnumerable<LocationTreeRow>> ReadTreeLevelAsync(DbManager db, int? parentId, CancellationToken ct) =>
         db.QueryRequiredAsync<LocationTreeRow>(SQLQueries.SELECT_LocationsTreeLevel, new { ParentId = parentId }, ct);

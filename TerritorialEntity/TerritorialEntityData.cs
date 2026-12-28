@@ -138,6 +138,18 @@ public static partial class TerritorialEntityData
         return expected.SetEquals(actual);
     }
 
+    /// <summary>Подписи в разрешённой области, только для полного непротиворечивого набора.</summary>
+    public static async Task<object> SelectionItemsAsync(DbManager db, int[] ids, IReadOnlyList<int>? roots, CancellationToken ct)
+    {
+        if (ids.Length == 0) return Array.Empty<object>();
+        if (ids.Length > 1000 || ids.Any(id => id <= 0)) throw new FormatException();
+        var rows = (await db.QueryRequiredAsync<TerritorialEntityTreeRow>(TerritorialEntitySql.TreeSelectedBounds,
+            new { Ids = ids, Restricted = roots != null, Roots = roots?.ToArray() ?? [] }, ct)).OrderBy(x => x.Id).ToArray();
+        if (!ids.Order().SequenceEqual(rows.Select(x => x.Id)) || rows.Any(x => string.IsNullOrWhiteSpace(x.Text)
+            || rows.Any(y => x.Left < y.Left && x.Right > y.Right))) throw new FormatException();
+        return rows.Select(x => new { value = x.Id, label = x.Text }).ToArray();
+    }
+
     /// <summary>Применяет отметку узла, убирая из списка его предков и потомков внутри разрешённых корней.</summary>
     public static async Task<IReadOnlyList<int>?> SelectTreeBranchAsync(DbManager db, int id,
         IReadOnlyCollection<int> selected, IReadOnlyList<int>? roots, CancellationToken ct)

@@ -173,6 +173,19 @@ public static class ResourceSearch
         return Check(await db.QueryRequiredAsync<ResourceNode>(SQLQueries.SELECT_ResourceLevel, args, ct));
     }
 
+    /// <summary>Проверяет набор за одно обращение, независимо от быстрых фильтров.</summary>
+    public static async Task<ResourceNode[]> ChoicesAsync(DbManager db, ResourceQuery query, int[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        if (ids.Length > 1000) throw new FormatException("Выберите не более 1000 ресурсов.");
+        var args = Area(query with { Restore = null });
+        args.Add("Choices", ids);
+        var rows = Check(await db.QueryRequiredAsync<ResourceNode>(SQLQueries.ResourceChoicesSql, args, ct));
+        if (!ids.ToHashSet().SetEquals(rows.Select(row => row.Id)))
+            throw new FormatException("Часть ресурсов недоступна. Проверьте выбор.");
+        return rows;
+    }
+
     /// <summary>Проверка одной выбранной строки в исходных границах, независимо от лимита дерева.</summary>
     public static async Task<ResourceNode?> ChoiceAsync(DbManager db, ResourceQuery query, int id, CancellationToken ct)
     {
