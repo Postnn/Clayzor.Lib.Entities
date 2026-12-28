@@ -18,7 +18,7 @@ public static class SQLQueries
 
     /// <summary>Условие построено серверным фильтром ClayTree, значения передаются отдельно.</summary>
     internal static string ResidenceMatches(string predicate) =>
-        $"SELECT Id FROM ({ResidenceTree}) places WHERE {predicate} ORDER BY L";
+        $"SELECT places.*, CASE WHEN ({predicate}) THEN 1 ELSE 0 END Matched FROM ({ResidenceTree}) places ORDER BY L";
 
     /// <summary>Одна команда над текущим снимком. Интервалы обслуживают триггеры справочника.</summary>
     internal static string ResidenceChange(Tree.ResidenceAction action)
@@ -64,7 +64,14 @@ public static class SQLQueries
                     WHERE s.КодМестаХранения=@Result AND s.МестоХранения=@Name
                       AND ISNULL(s.Parent,0)=ISNULL(@Destination,0) AND s.R>s.L
                       AND (s.Parent IS NULL OR (p.L<s.L AND p.R>s.R))
-                      AND (@Sorting=0 OR s.L<>@L)))
+                      AND (@Sorting=0 OR EXISTS (SELECT 1 FROM dbo.МестаХранения t
+                           WHERE t.КодМестаХранения=@Target AND t.Parent=s.Parent
+                           AND ((@L<@TargetL AND s.L>t.R) OR (@L>@TargetL AND s.R<t.L))))))
+                    RAISERROR(N'Порядок не подтверждён.',16,1);
+                IF EXISTS (SELECT 1 FROM dbo.МестаХранения s OUTER APPLY
+                    (SELECT TOP 1 a.КодМестаХранения Id FROM dbo.МестаХранения a
+                     WHERE a.L<s.L AND a.R>s.R ORDER BY a.L DESC) nearest
+                    WHERE s.L>=s.R OR ISNULL(nearest.Id,0)<>ISNULL(s.Parent,0))
                     RAISERROR(N'Изменение не подтверждено.',16,1);
                 IF EXISTS (SELECT boundary FROM (
                     SELECT L AS boundary FROM dbo.МестаХранения UNION ALL SELECT R FROM dbo.МестаХранения

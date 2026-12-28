@@ -19,6 +19,8 @@ public sealed class Residence
     public int R { get; init; }
     /// <summary>Версия для обнаружения конкурирующего изменения.</summary>
     public DateTime Stamp { get; init; }
+    /// <summary>Совпадение в текущем снимке фильтра.</summary>
+    public bool Matched { get; init; }
     /// <summary>Снимок для проверки перед отправкой.</summary>
     public BranchChoice Choice => new(Id, Name.Trim(), L, R);
 }
@@ -84,8 +86,6 @@ public sealed class ResidenceData(DbManager people, DbManager users, int actor)
             _ => row.Parent
         };
         ct.ThrowIfCancellationRequested();
-        if (!Allows(await PermissionsAsync(people,ct),action))
-            throw new FormatException("Недостаточно прав для изменения места хранения.");
         var result = await people.ExecuteWriteScalarAsync<int>(SQLQueries.ResidenceChange(action), new
         {
             Actor = actor, row.Id, row.L, row.R, row.Parent, row.Stamp, OldName = row.Name, Name = name,
@@ -101,11 +101,11 @@ public sealed class ResidenceData(DbManager people, DbManager users, int actor)
         (await people.QueryRequiredAsync<Residence>(SQLQueries.ResidenceTree + " ORDER BY L", new { Actor = actor }, ct)).ToArray();
 
     /// <summary>Совпадения по серверному условию ClayTree.</summary>
-    public Task<IEnumerable<int>> MatchesAsync(string predicate, DynamicParameters parameters, CancellationToken ct)
+    public Task<IEnumerable<Residence>> MatchesAsync(string predicate, DynamicParameters parameters, CancellationToken ct)
     {
         var args = new DynamicParameters(parameters);
         args.Add("Actor", actor);
-        return people.QueryRequiredAsync<int>(SQLQueries.ResidenceMatches(predicate), args, ct);
+        return people.QueryRequiredAsync<Residence>(SQLQueries.ResidenceMatches(predicate), args, ct);
     }
 
     /// <summary>Настройка текущего CLID либо общая.</summary>

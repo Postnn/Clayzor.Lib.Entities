@@ -12,6 +12,9 @@ namespace Clayzor.Lib.Entities.MedicalTests;
 [Table("МедицинскиеАнализы")]
 public class MedicalTest : Entity
 {
+    /// <summary>Независимые значения полей для редактирования без изменения строки грида.</summary>
+    public MedicalTest CopyForEdit() => (MedicalTest)MemberwiseClone();
+
     /// <summary>Идентификатор исследования.</summary>
     [Key]
     [Column(MedA.КодМедицинскогоАнализа)]

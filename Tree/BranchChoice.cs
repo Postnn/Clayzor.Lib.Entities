@@ -12,6 +12,21 @@ public sealed record BranchChoice(int Id, string Name, long Left, long Right, in
             ? current.Where(x => x.Id != Id || x.Catalog != Catalog).ToArray()
             : [..current.Where(x => independent || !Related(x)), this];
 
+    /// <summary>Сверяет весь выбор и новый узел по одному чтению до вытеснения родственников.</summary>
+    public static BranchChoice[] ToggleSnapshot(BranchChoice[] current, int id, IEnumerable<BranchChoice> snapshot,
+        bool independent = false, long? displayedLeft = null, long? displayedRight = null)
+    {
+        var rows = snapshot.ToDictionary(x => x.Id);
+        if (!rows.TryGetValue(id, out var item) || current.Any(x => !rows.ContainsKey(x.Id)))
+            throw new FormatException("Часть выбора недоступна. Снимите отметки или обновите дерево.");
+        var fresh = current.Select(x => rows[x.Id]).ToArray();
+        var result = item.Toggle(fresh, independent);
+        if (!independent && (Conflict(fresh) || fresh.Where(x => item.Related(x)).Any(x =>
+            !current.Contains(x) || displayedLeft.HasValue && (displayedLeft != item.Left || displayedRight != item.Right))))
+            throw new FormatException("Подчинённость изменилась. Выбор сохранён. Снимите спорные отметки вручную.");
+        return result;
+    }
+
     /// <summary>Не исправляет конфликт предвыбора без решения пользователя.</summary>
     public static bool Conflict(BranchChoice[] rows) => rows.Any(x => rows.Any(x.Related));
 
