@@ -39,8 +39,8 @@ public static class SzDefinitions
                    new(74,[2299,2320,2321,2324,2376,2070,2071,2077,2084,2098,2110,2078,2111,2115,2125,2145,2114,2150,2154,2156,2176,2243,2269,2271,2272,2283,2284],true),
                    new(676,[2378,2167,2164,2166],false)],
             Check=SzRules.Check,
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct,access),
-            RestrictSign=(input,_)=>SzRules.Check(input).FirstOrDefault(x=>x.Blocks)?.Message
+            VerifyContentOnSign=true,
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct,access)
         };
 
     /// <summary>Рублёвая оплата через иностранный банк.</summary>
@@ -72,8 +72,8 @@ public static class SzDefinitions
                    new(550,[2299,2320,2321,2324,2376,2070,2071,2077,2110,2078,2145,2114,2150,2156,2272,2283,2284],true),
                    new(551,[2166,2378],false)],
             Check=SzRules.Check,
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct),
-            RestrictSign=(input,_)=>SzRules.Check(input).FirstOrDefault(x=>x.Blocks)?.Message
+            VerifyContentOnSign=true,
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
         };
 
     /// <summary>Валютная оплата.</summary>
@@ -105,8 +105,8 @@ public static class SzDefinitions
                    new(185,[2343],false),
                    new(186,[2166,2378],false)],
             Check=SzRules.Check,
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct),
-            RestrictSign=(input,_)=>SzRules.Check(input).FirstOrDefault(x=>x.Blocks)?.Message
+            VerifyContentOnSign=true,
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
         };
 
     /// <summary>Оплата налогов.</summary>
@@ -129,8 +129,8 @@ public static class SzDefinitions
             Sections=[],
             Bases=[],
             Check=input=>SzRules.Check(input,single),
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct),
-            RestrictSign=(input,_)=>SzRules.Check(input,single).FirstOrDefault(x=>x.Blocks)?.Message
+            VerifyContentOnSign=true,
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
         };
 
     /// <summary>Страховые взносы.</summary>
@@ -166,7 +166,7 @@ public static class SzDefinitions
             Sections=[],
             Bases=[],
             Check=input=>SzRules.Check(input,null,profile),
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct),
-            RestrictSign=(input,_)=>SzRules.Check(input,null,profile).FirstOrDefault(x=>x.Blocks)?.Message
+            VerifyContentOnSign=true,
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
         };
 }

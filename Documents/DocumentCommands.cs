@@ -164,6 +164,15 @@ public sealed record SignatureWrite<T> where T:class
         if (!Original.SameVersion(current) || !current.HasForm || !current.Rights.Sign)
             throw new DocumentConflictException();
         definition.Decide(current,current.Content,Kind,EmployeeFor,RemoveId).Require();
+        if (RemoveId==null && definition.VerifyContentOnSign)
+        {
+            var content=current.Content;
+            if (definition.Bind(current).Missing(content).Any() ||
+                content.Links.Validate().Any(x=>x.Blocks) ||
+                content.Sections.Items.Any(section=>section.Validate().Any(x=>x.Blocks)) ||
+                definition.Check?.Invoke(content).Any(x=>x.Blocks)==true)
+                throw new DocumentRuleException("Перед подписанием проверьте реквизиты и позиции документа.");
+        }
         if (RemoveId is int id)
         {
             var row=current.Signs.RequireRemoval(current.Id,id);

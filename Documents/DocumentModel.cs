@@ -136,6 +136,9 @@ public sealed record DocumentSnapshot<T>(int Id,int Actor,DocumentTypeInfo Type,
 /// <summary>Деловое описание. Правила типа могут только сузить общий допуск.</summary>
 public sealed partial class DocumentDefinition<T>(DocumentMap<T> map) where T:class
 {
+    // Дополнительная проверка перечитанной ЭФ при добавлении подписи, отдельно от видимости команды.
+    internal bool VerifyContentOnSign { get; init; }
+
     // По умолчанию разрешено только точное совпадение типа основания.
     internal string BasisCheck { get; init; } = SQLQueries.DocumentCheckBasis;
 
