@@ -328,7 +328,7 @@ public sealed partial class DocumentSession<T> where T:class
             if (kind==SignatureKind.Final || changedTarget)
             {
                 var title=kind==SignatureKind.Final ? "Завершить документ?" : "Подтвердите документ";
-                if (!await questions.ConfirmAsync(title,$"Документ №{signer.Id}. За кого — {representative.Name}. " +
+                if (!await questions.ConfirmAsync(title,$"Документ №{signer.Id}. За кого — {representative.Name} (№{representative.Id}). " +
                     (kind==SignatureKind.Final ? "Другие подписи после завершения недоступны." : "Подписать выбранную форму?"),ct))
                     return Result(DocumentOutcome.Cancelled);
             }
