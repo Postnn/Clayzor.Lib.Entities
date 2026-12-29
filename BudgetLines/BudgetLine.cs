@@ -95,6 +95,10 @@ public sealed record BudgetLineChange(BudgetLineAction Action, BudgetLine? Origi
     public BudgetLine? Anchor { get; init; }
     /// <summary>Вставка после опорного соседа.</summary>
     public bool After { get; init; }
+    /// <summary>Перемещение в конец группы без явного L, если опорный сосед последний.</summary>
+    public bool AppendAfterEnd { get; init; }
+    /// <summary>Позиция следующего соседа для вставки после drop-узла.</summary>
+    public int? PositionL { get; init; }
 
     /// <summary>Проверяет структуру команды до SQL; сервер повторяет проверку под блокировками.</summary>
     public void Validate(BudgetLineRights rights, int? rootId)
@@ -110,9 +114,11 @@ public sealed record BudgetLineChange(BudgetLineAction Action, BudgetLine? Origi
             Target is { Id: <= 0 } || Action == BudgetLineAction.Create && Original != null)
             throw new FormatException("Не определена статья бюджета.");
         if (Action == BudgetLineAction.Delete) return;
-        if (Name.Trim().Length is 0 or > 50) throw new FormatException("Введите название длиной до 300 символов.");
+        if (Name.Trim().Length is 0 or > 50) throw new FormatException("Введите название длиной до 50 символов.");
         if (rootId.HasValue && (Action == BudgetLineAction.Create && Target == null ||
-            Action != BudgetLineAction.Create && Original?.Id == rootId))
+            Action == BudgetLineAction.Delete && Original?.Id == rootId ||
+            Action is BudgetLineAction.Move or BudgetLineAction.Reorder && Original?.Id == rootId ||
+            Action == BudgetLineAction.Edit && Original?.Id == rootId && Original.Parent != Target?.Id))
             throw new FormatException("Операция выходит за ограничивающий корень.");
         if (Action == BudgetLineAction.Reorder && (Target == null || Original!.Parent != Target.Parent))
             throw new FormatException("Для перестановки нужен сосед с тем же родителем.");

@@ -73,9 +73,10 @@ public class BudgetLineDirectory(DbManager documents, DbManager users)
             DropId = command.DropTarget?.Id, DropL = command.DropTarget?.L, DropR = command.DropTarget?.R,
             DropStamp = command.DropTarget?.ChangedAt, command.After,
             Target = target?.Id, TargetL = target?.L, TargetR = target?.R, TargetStamp = target?.ChangedAt,
+            PositionL = command.PositionL ?? target?.L,
             Parent = parent, ChangingParent = creating || !sorting && !deleting && row?.Parent != parent,
             Name = command.Name.Trim(), CheckName = creating || command.Action == BudgetLineAction.Edit && command.Name.Trim() != row?.Name,
-            Creating = creating, Sorting = sorting, Deleting = deleting
+            Creating = creating, Sorting = sorting, Deleting = deleting, command.AppendAfterEnd
         });
     }
 

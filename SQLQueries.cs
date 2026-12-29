@@ -384,11 +384,16 @@ public static class SQLQueries
             BudgetLines.BudgetLineRead.Selected or BudgetLines.BudgetLineRead.Path => "Id IN @Ids",
             BudgetLines.BudgetLineRead.Filter => string.IsNullOrWhiteSpace(predicate) ? "1=1" : predicate,
             BudgetLines.BudgetLineRead.Branch => "EXISTS (SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R)",
-            BudgetLines.BudgetLineRead.Parents => "(@Id=0 OR NOT EXISTS(SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R))",
+            BudgetLines.BudgetLineRead.Parents => "(@Id=0 OR NOT EXISTS(SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R)) AND (" + (predicate ?? "1=1") + ")",
             BudgetLines.BudgetLineRead.Reopen => "VisibleParent IS NULL OR VisibleParent IN @Ids OR Id IN @Ids",
             _ => throw new ArgumentOutOfRangeException(nameof(mode))
         };
-        var limit = mode == BudgetLines.BudgetLineRead.Filter ? "TOP (100)" : "";
+        var limit = mode switch
+        {
+            BudgetLines.BudgetLineRead.Filter => "TOP (100)",
+            BudgetLines.BudgetLineRead.Parents => "TOP (50)",
+            _ => ""
+        };
         var paths = mode is BudgetLines.BudgetLineRead.Path or BudgetLines.BudgetLineRead.Filter or BudgetLines.BudgetLineRead.Reopen
             ? "OR EXISTS(SELECT 1 FROM Hits h WHERE h.L BETWEEN n.L AND n.R)" : "";
         var auditFields = audit ? ", b.Изменил ChangedBy, b.Изменено ChangedAt" : "";
@@ -439,10 +444,21 @@ public static class SQLQueries
                 IF ISNULL(@Parent,0)=ISNULL(@OldParent,0)
                     UPDATE dbo.vwСтатьиБюджета SET СтатьяБюджета=@Name WHERE КодСтатьиБюджета=@Id;
                 ELSE
-                    UPDATE dbo.vwСтатьиБюджета SET СтатьяБюджета=@Name,Parent=@Parent WHERE КодСтатьиБюджета=@Id;
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@Parent WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET СтатьяБюджета=@Name WHERE КодСтатьиБюджета=@Id;
+                END
                 """,
             BudgetLines.BudgetLineAction.Move => "UPDATE dbo.vwСтатьиБюджета SET Parent=@Parent WHERE КодСтатьиБюджета=@Id;",
-            BudgetLines.BudgetLineAction.Reorder => "UPDATE dbo.vwСтатьиБюджета SET L=@TargetL WHERE КодСтатьиБюджета=@Id;",
+            BudgetLines.BudgetLineAction.Reorder => """
+                IF @AppendAfterEnd=1
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@DropId WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@OldParent WHERE КодСтатьиБюджета=@Id;
+                END
+                ELSE
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@Id;
+                """,
             BudgetLines.BudgetLineAction.Delete => "DELETE dbo.vwСтатьиБюджета WHERE КодСтатьиБюджета=@Id;",
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
