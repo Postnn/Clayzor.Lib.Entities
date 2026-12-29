@@ -76,7 +76,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     internal string Query => Source switch
     {
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
-        "breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
+        "invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
         "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
         "materials"=>SQLQueries.SzMaterials,"rate"=>SQLQueries.SzRate,
         "vat"=>SQLQueries.SzVat,"budget"=>SQLQueries.SzBudget,"basis"=>SQLQueries.SzBasis,
@@ -114,7 +114,7 @@ public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null
                 new {Actor=employee.Id,Id=id,Search="%"+search.Trim()+"%"},ct)];
         }
         await sources.Actor.CurrentAsync(ct);
-        var db=filter.Source switch { "working"=>sources.Users,"breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
+        var db=filter.Source switch { "working"=>sources.Users,"invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
         return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
     }
 
@@ -203,6 +203,58 @@ public static class SzStore
         {
             var data=await Require(new("basis",day,agreement.FieldId,Other:original.Type.Code),contract);
             SzRules.RequireAgreement(party,day,data);
+        }
+        if(body is Commercial company)
+        {
+            var field=body is Domestic?74:body is Correspondent?550:176;
+            var filter=new SzFilter("basis",day,field,Other:original.Type.Code);
+            var active=input.Links.Items.Where(x=>x.FieldId==field).ToDictionary(x=>x.BasisId);
+            foreach(var link in active.Values.Where(x=>x.Id==0 || BasisImport.Monetary(x.BasisType) && x.BasisType!=2070))
+            {
+                var selected=await Require(filter,link.BasisId);
+                if(selected.Kind!=link.BasisType || selected.Kind==2070)
+                    throw new DocumentRuleException("Сначала проверьте состав основания.");
+                if(BasisImport.Monetary(selected.Kind) && (selected.Currency!=company.Currency ||
+                   selected.Manager!=(company.RecipientFor??company.Recipient) || selected.Other!=(company.PayerFor??company.Payer)))
+                    throw new DocumentRuleException("Изменились условия расчёта по основанию.");
+                if(link.Id!=0 || !BasisImport.Monetary(selected.Kind))continue;
+                if(company.Effects==null || !company.Effects.TryGetValue(link.BasisId,out var effect) ||
+                   effect.Id!=link.BasisId || selected.Amount!=null && selected.Amount!=effect.Gross)
+                    throw new DocumentConflictException();
+                var zero=selected.Kind==2176?effect.SourceLines.Single().Item:(int?)null;
+                if(zero!=null)
+                {
+                    var rate=await Require(new("vat",day,company.Payer,Other:company.Recipient),zero);
+                    if(rate.Fraction!=0 || string.Concat(rate.Title.Where(c=>!char.IsWhiteSpace(c)))!="0%")
+                        throw new DocumentConflictException();
+                }
+                var values=await db.QueryWithSqlContextAsync<Choice>(new(SQLQueries.SzBreakdown,
+                    new {Manager=link.BasisId,selected.Kind,Other=zero},tx,cancellationToken:ct));
+                if(!effect.SourceLines.SequenceEqual(values.Select(x=>new Allocation(x.Id,x.Amount??0,x.Fraction))) ||
+                    effect.SourceLines.Sum(x=>x.Amount)!=effect.Gross)
+                    throw new DocumentConflictException();
+            }
+            foreach(var invoice in input.Links.Items.Concat(input.Links.Removed).Where(x=>x.FieldId==null && x.BasisType==2070))
+            {
+                var doc=await Require(filter,invoice.BasisId);
+                var rows=(await db.QueryWithSqlContextAsync<Choice>(new(SQLQueries.SzInvoice,
+                    new {Manager=invoice.BasisId},tx,cancellationToken:ct))).ToArray();
+                BasisImport.RequireSources(rows);
+                if(invoice.Id==0 && (company.InvoiceSources==null ||
+                    !company.InvoiceSources.TryGetValue(invoice.BasisId,out var members) ||
+                    !members.SequenceEqual(rows.Select(x=>x.Id).Order())))throw new DocumentConflictException();
+                var removing=input.Links.Removed.Contains(invoice);
+                var owner=removing?original.Content.Links:input.Links;
+                if(doc.Kind!=2070 || !removing && active.ContainsKey(doc.Id))throw new DocumentConflictException();
+                foreach(var source in rows)
+                {
+                    if(!owner.Items.Any(x=>x.FieldId==field && x.BasisId==source.Id && x.BasisType==source.Kind))
+                        throw new DocumentRuleException("Не подтверждена связь фактуры с составом реализации.");
+                    var item=await Require(filter,source.Id);
+                    if(item.Kind!=source.Kind || item.Currency!=doc.Currency || item.Manager!=doc.Manager || item.Other!=doc.Other)
+                        throw new DocumentConflictException();
+                }
+            }
         }
         var vatDate=await DateForVat(input,async link=>await Require(
             new("basis",day,link.FieldId,Other:original.Type.Code),link.BasisId));

@@ -22,6 +22,12 @@ public abstract record Memo
 /// <summary>Стороны «за» существуют независимо от полномочий подписи.</summary>
 public abstract record Commercial : Memo
 {
+    /// <summary>Источники новых строк только в текущем вводе. В архивные поля не записываются.</summary>
+    public System.Collections.Immutable.ImmutableDictionary<int,BasisEffect>? Effects {get;init;}
+    /// <summary>Исключённые архивные суммы до сохранения. Повторный выбор отменяет локальное удаление.</summary>
+    public System.Collections.Immutable.ImmutableDictionary<int,BasisEffect>? RemovedEffects {get;init;}
+    /// <summary>Весь исходный состав выбранных фактур для сверки на границе записи.</summary>
+    public System.Collections.Immutable.ImmutableDictionary<int,System.Collections.Immutable.ImmutableArray<int>>? InvoiceSources {get;init;}
     /// <summary>Плательщик за.</summary>
     public int? PayerFor { get; init; }
     /// <summary>Получатель за.</summary>

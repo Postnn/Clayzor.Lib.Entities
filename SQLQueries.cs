@@ -15,6 +15,16 @@ public static class SQLQueries
         ORDER BY ДатаЗаявки DESC,КодЗаявки DESC
         """;
 
+    internal const string SzInvoice = """
+        SELECT ISNULL(d.КодДокумента,0) Id,ISNULL(d.КодТипаДокумента,0) Kind
+        FROM dbo.vwДокументы f
+        JOIN dbo.vwДокументыДанные v ON v.КодДокумента=f.КодДокумента
+        JOIN dbo.vwСвязиДокументов x ON x.КодДокументаВытекающего=f.КодДокумента AND x.КодПоляДокумента=791
+        LEFT JOIN dbo.vwДокументы d ON d.КодДокумента=x.КодДокументаОснования
+        WHERE f.КодДокумента=@Manager AND f.КодТипаДокумента=2070
+        ORDER BY x.ПорядокОснования,x.КодСвязиДокументов
+        """;
+
     internal const string SzBreakdown = """
         SELECT rows.Item Id,SUM(rows.Gross) Amount,SUM(rows.Tax) Fraction
         FROM dbo.vwДокументы d JOIN (
@@ -194,8 +204,10 @@ public static class SQLQueries
         """;
 
     internal const string SzCheckBasis = "SELECT COUNT(*) FROM dbo.vwДокументы d " + SzBasisJoin + """
-        WHERE d.КодДокумента=@Basis AND d.КодТипаДокумента=@BasisType AND l.КодПоляДокумента=@Field
+        WHERE d.КодДокумента=@Basis AND d.КодТипаДокумента=@BasisType
           AND l.КодТипаДокументаВытекающего=@Type
+          AND (l.КодПоляДокумента=@Field OR @Field IS NULL AND @BasisType=2070
+               AND l.КодПоляДокумента=CASE @Type WHEN 2294 THEN 74 WHEN 2327 THEN 550 WHEN 2295 THEN 176 END)
         """;
 
     internal const string SzBasis = """
@@ -8684,7 +8696,7 @@ ELSE
     internal const string DocumentDeleteLink = """
         DELETE p FROM dbo.vwСвязиДокументовПорядок p
         WHERE p.КодСвязиДокументов=@Id AND EXISTS
-        (SELECT 1 FROM dbo.vwСвязиДокументов s WHERE s.КодСвязиДокументов=@Id AND s.КодПоляДокумента=@Field
+        (SELECT 1 FROM dbo.vwСвязиДокументов s WHERE s.КодСвязиДокументов=@Id AND (s.КодПоляДокумента=@Field OR @Field IS NULL AND s.КодПоляДокумента IS NULL)
           AND s.КодДокументаОснования=@Basis AND s.КодДокументаВытекающего=@Child AND s.Изменено=@Stamp);
         """;
 

@@ -6,11 +6,30 @@ namespace Clayzor.Lib.Entities.Documents;
 public sealed record DocumentLink(int Id,int? FieldId,int BasisId,int BasisType,int ChildId,
     int BasisOrder,int ChildOrder,DateTime ChangedAt,int ChangedBy);
 
+/// <summary>Обычный выбор или явная дельта производной связи без поля.</summary>
+public enum BasisAction
+{
+    /// <summary>Обычный выбор по объявленному полю.</summary>
+    Select,
+    /// <summary>Дополнительно связать документ, из которого получены основания.</summary>
+    Attach,
+    /// <summary>Снять ранее прочитанную сопутствующую связь.</summary>
+    Detach
+}
+
 /// <summary>Проверенный кандидат для поля основания.</summary>
-public sealed record BasisChoice(int Id,int Type);
+public sealed record BasisChoice(int Id,int Type)
+{
+    /// <summary>По умолчанию выбор по полю, в том числе в старых черновиках.</summary>
+    public BasisAction Action {get;init;}
+}
 
 /// <summary>Разрешённые типы и кратность одного конкретного поля основания.</summary>
-public sealed record BasisRule(int FieldId,ImmutableHashSet<int> AllowedTypes,bool Multiple,bool Required=false);
+public sealed record BasisRule(int FieldId,ImmutableHashSet<int> AllowedTypes,bool Multiple,bool Required=false)
+{
+    // Только для типов с повторной проверкой происхождения связанных документов в транзакции.
+    internal int? CompanionType {get;init;}
+}
 
 /// <summary>Вершина иерархии типов документов для фильтра показа.</summary>
 public sealed record DocumentTypeNode(int Id,int? Parent,int Left,int Right,bool HasForm);
@@ -84,7 +103,7 @@ public sealed class DocumentLinks
         RequireCardinality();
         if (!Complete || !_rules.TryGetValue(field,out var rule) || !rule.Multiple && choices.Length>1 ||
             choices.DistinctBy(x=>x.Id).Count()!=choices.Length || choices.Any(x=>x.Id<=0 || x.Id==DocumentId ||
-                !rule.AllowedTypes.Contains(x.Type)))
+                x.Action!=BasisAction.Select || !rule.AllowedTypes.Contains(x.Type)))
             throw new DocumentRuleException("Неверное поле, количество или тип основания.");
         var rows=Items.Where(x=>x.FieldId!=field).ToList();
         foreach (var choice in choices)
@@ -97,22 +116,68 @@ public sealed class DocumentLinks
         return new(this,[..rows.OrderBy(x=>x.Id)]);
     }
 
-    /// <summary>Сохраняет только явный выбор по объявленным полям.</summary>
-    public Dictionary<int,BasisChoice[]> SaveInput() =>
-        Added.Concat(Removed).Where(x=>x.FieldId.HasValue).Select(x=>x.FieldId!.Value).Distinct().ToDictionary(
-            key=>key,key=>Items.Where(x=>x.FieldId==key).Select(x=>new BasisChoice(x.BasisId,x.BasisType)).ToArray());
+    // Изменяется одна связь разрешённого типа. Отсутствие других связей в присланном списке не снимает их.
+    internal DocumentLinks Companion(int field,BasisChoice value)
+    {
+        if(!Complete || !_rules.TryGetValue(field,out var rule) || !rule.Multiple || rule.CompanionType!=value.Type ||
+            !rule.AllowedTypes.Contains(value.Type) || value.Id<=0 || value.Id==DocumentId ||
+            value.Action is not (BasisAction.Attach or BasisAction.Detach))
+            throw new DocumentRuleException("Не разрешена сопутствующая связь.");
+        bool Match(DocumentLink x)=>x.FieldId==null && x.BasisId==value.Id;
+        var found=Items.SingleOrDefault(Match);
+        var original=_original.SingleOrDefault(Match);
+        if(found!=null && found.BasisType!=value.Type || original!=null && original.BasisType!=value.Type)
+            throw new DocumentConflictException();
+        if(value.Action==BasisAction.Detach)
+            return found==null?throw new DocumentConflictException():new(this,Items.Remove(found));
+        if(found!=null)return this;
+        if(!Items.Any(x=>x.FieldId==field) || Items.Any(x=>x.FieldId==field && x.BasisId==value.Id))
+            throw new DocumentRuleException("Не подтверждён состав основания.");
+        return new(this,[..Items.Append(original??new(0,null,value.Id,value.Type,DocumentId,0,0,default,0)).OrderBy(x=>x.Id)]);
+    }
+
+    /// <summary>Сохраняет только явный выбор по объявленным полям и дельту разрешённых сопутствующих связей.</summary>
+    public Dictionary<int,BasisChoice[]> SaveInput()
+    {
+        var result=new Dictionary<int,BasisChoice[]>();
+        foreach(var rule in _rules.Values)
+        {
+            var key=rule.FieldId;
+            var extra=Added.Concat(Removed).Where(x=>x.FieldId==null && x.BasisType==rule.CompanionType)
+                .Select(x=>new BasisChoice(x.BasisId,x.BasisType){Action=x.Id==0?BasisAction.Attach:BasisAction.Detach}).ToArray();
+            if(extra.Length==0 && !Added.Concat(Removed).Any(x=>x.FieldId==key))continue;
+            result[key]=[..Items.Where(x=>x.FieldId==key).Select(x=>new BasisChoice(x.BasisId,x.BasisType)),..extra];
+        }
+        return result;
+    }
 
     /// <summary>Для сверки доступны только основания, объявленные на этой форме.</summary>
     public IEnumerable<string> ForReview(IReadOnlyDictionary<int,BasisChoice[]> choices)
     {
         foreach (var (key,values) in choices)
-            if (_rules.TryGetValue(key,out var rule) && values.All(x=>x.Id>0 && rule.AllowedTypes.Contains(x.Type)))
-                yield return $"Основания поля №{key} — {(values.Length==0 ? "снять" : string.Join(", ",values.Select(x=>x.Id)))}";
+            if (_rules.TryGetValue(key,out var rule) && values.All(x=>x.Id>0 && rule.AllowedTypes.Contains(x.Type) &&
+                (x.Action==BasisAction.Select || x.Type==rule.CompanionType && x.Action is BasisAction.Attach or BasisAction.Detach)))
+            {
+                var ids=values.Where(x=>x.Action==BasisAction.Select).Select(x=>x.Id).ToArray();
+                yield return $"Основания поля №{key} — {(ids.Length==0 ? "снять" : string.Join(", ",ids))}";
+                foreach(var link in values.Where(x=>x.Action!=BasisAction.Select))
+                    yield return $"Сопутствующая связь №{link.Id} — {(link.Action==BasisAction.Detach?"снять":"добавить")}";
+            }
     }
 
     /// <summary>Не переносит разрешения и ключи связей из сохранённого ввода.</summary>
-    public DocumentLinks RestoreInput(IReadOnlyDictionary<int,BasisChoice[]> choices) =>
-        choices.Aggregate(this,(links,field)=>links.Set(field.Key,field.Value));
+    public DocumentLinks RestoreInput(IReadOnlyDictionary<int,BasisChoice[]> choices)
+    {
+        var result=this;
+        foreach(var (key,values) in choices)
+        {
+            if(values.DistinctBy(x=>x.Id).Count()!=values.Length)throw new DocumentConflictException();
+            result=result.Set(key,[..values.Where(x=>x.Action==BasisAction.Select)]);
+            foreach(var value in values.Where(x=>x.Action!=BasisAction.Select))
+                result=result.Companion(key,value);
+        }
+        return result;
+    }
 
     /// <summary>Оценивает итоговый набор до записи и на её границе.</summary>
     public IEnumerable<DocumentIssue> Validate()
@@ -129,11 +194,11 @@ public sealed class DocumentLinks
 
     internal bool Uses(ImmutableArray<BasisRule> rules) => rules.Length==_rules.Count && rules.All(expected=>
         _rules.TryGetValue(expected.FieldId,out var actual) && actual.Required==expected.Required &&
-        actual.Multiple==expected.Multiple && actual.AllowedTypes.SetEquals(expected.AllowedTypes));
+        actual.CompanionType==expected.CompanionType && actual.Multiple==expected.Multiple && actual.AllowedTypes.SetEquals(expected.AllowedTypes));
 
     /// <summary>Сравнивает все исходные строки с повторной выборкой, включая чужую вставку и обновление аудита.</summary>
     public bool Matches(DocumentLinks fresh) => Complete && fresh.Complete && DocumentId==fresh.DocumentId &&
         _original.SequenceEqual(fresh.Items) && _rules.Count==fresh._rules.Count && _rules.All(pair=>
             fresh._rules.TryGetValue(pair.Key,out var rule) && pair.Value.Required==rule.Required &&
-            pair.Value.Multiple==rule.Multiple && pair.Value.AllowedTypes.SetEquals(rule.AllowedTypes));
+            pair.Value.CompanionType==rule.CompanionType && pair.Value.Multiple==rule.Multiple && pair.Value.AllowedTypes.SetEquals(rule.AllowedTypes));
 }

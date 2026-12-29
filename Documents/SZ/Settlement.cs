@@ -3,7 +3,15 @@ using System.Collections.Immutable;
 namespace Clayzor.Lib.Entities.Documents.SZ;
 
 /// <summary>Проверенная денежная часть основания в текущем вводе. Ключи строк создаются родительской секцией.</summary>
-public sealed record BasisEffect(int Id,decimal Gross,ImmutableArray<DocumentRow<Allocation>> Rows);
+public sealed record BasisEffect(int Id,decimal Gross,ImmutableArray<DocumentRow<Allocation>> Rows)
+{
+    /// <summary>Порядок до снятия сохранённых строк с учётом уже выполненной ручной сортировки.</summary>
+    public ImmutableArray<Guid> PreviousOrder {get;init;}=[];
+    /// <summary>Состав на момент выбора, включая валютную форму без секции НДС.</summary>
+    public ImmutableArray<Allocation> SourceLines {get;init;}=[];
+    /// <summary>Какие фактуры ещё используют вклад. У прямого выбора не заполняется.</summary>
+    public ImmutableHashSet<int>? Invoices {get;init;}
+}
 
 /// <summary>Изменения одной связи и суммы, подготовленные до смены ввода редактора.</summary>
 public static class Settlement
@@ -52,17 +60,26 @@ public static class Settlement
             added=vat.Rows[first..];
             sets=sets.With(vat);
         }
-        var body=input.Body with {Amount=(party.Amount??0)+gross,Currency=source.Currency,
-            Payer=party.Payer??source.Other,Recipient=party.Recipient??source.Manager};
-        return (input with {Body=Rate(body,sets),Links=links,Sections=WithTotal(sets,body.Amount)},new(source.Id,gross,added));
+        var effect=new BasisEffect(source.Id,gross,added){SourceLines=[..lines]};
+        var body=(T)(Memo)(party with {Amount=(party.Amount??0)+gross,Currency=source.Currency,
+            Payer=party.Payer??source.Other,Recipient=party.Recipient??source.Manager,
+            Effects=(party.Effects??ImmutableDictionary<int,BasisEffect>.Empty).Add(effect.Id,effect)});
+        return (input with {Body=Rate(body,sets),Links=links,Sections=WithTotal(sets,body.Amount)},effect);
     }
 
     /// <summary>Возвращает только собственный вклад. После ручной правки требуется явная сверка.</summary>
     public static DocumentContent<T> Remove<T>(DocumentContent<T> input,int field,BasisEffect effect) where T:Memo
     {
         var existing=input.Links.Items.Where(x=>x.FieldId==field).ToArray();
-        if(!existing.Any(x=>x.BasisId==effect.Id))return input;
-        if(input.Body.Amount==null || input.Body.Amount<effect.Gross)throw new DocumentConflictException();
+        var link=existing.SingleOrDefault(x=>x.BasisId==effect.Id);
+        if(link==null)return input;
+        if(link.Id!=0 || input.Body is not Commercial {Effects:{} effects} party ||
+           !effects.TryGetValue(effect.Id,out var own) || own.Gross!=effect.Gross || effect.Gross<=0 ||
+           effect.Rows.IsDefault || !own.Rows.SequenceEqual(effect.Rows) ||
+           party is not CurrencyTransfer && (effect.Rows.Sum(x=>x.Data.Amount)!=effect.Gross ||
+                effect.Rows.Any(x=>x.Id!=null || x.Section!="vat" || x.DocumentId!=input.Links.DocumentId)) ||
+           party is CurrencyTransfer && !effect.Rows.IsEmpty ||
+           party.Amount==null || party.Amount<effect.Gross)throw new DocumentConflictException();
         var sets=input.Sections;
         if(!effect.Rows.IsEmpty)
         {
@@ -75,10 +92,11 @@ public static class Settlement
             sets=sets.With(vat);
         }
         var links=input.Links.Set(field,[..existing.Where(x=>x.BasisId!=effect.Id).Select(x=>new BasisChoice(x.BasisId,x.BasisType))]);
-        return input with {Body=Rate(input.Body with {Amount=input.Body.Amount-effect.Gross},sets),Links=links,Sections=WithTotal(sets,input.Body.Amount-effect.Gross)};
+        var body=(T)(Memo)(party with {Amount=party.Amount-effect.Gross,Effects=effects.Count==1?null:effects.Remove(effect.Id)});
+        return input with {Body=Rate(body,sets),Links=links,Sections=WithTotal(sets,body.Amount)};
     }
 
-    private static T Rate<T>(T body,DocumentSections sets) where T:Memo
+    internal static T Rate<T>(T body,DocumentSections sets) where T:Memo
     {
         if(body is CurrencyTransfer)return body;
         var rows=sets.Get<Allocation>("vat").Rows;

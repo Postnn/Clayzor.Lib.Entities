@@ -196,6 +196,20 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     /// <summary>Явное удаление одной позиции, включая отмену ещё не записанной вставки.</summary>
     public DocumentSection<T> Remove(Guid local) => new(this,Rows.RemoveAt(Index(local)));
 
+    // Отменяет локальное удаление только неизменённой строки своего исходного снимка.
+    internal DocumentSection<T> UndoRemoval(DocumentRow<T> row,ImmutableArray<Guid> order)
+    {
+        var index=_original.IndexOf(row);
+        var position=order.IndexOf(row.LocalId);
+        if(State!=SectionState.Complete || position<0 || index<0 || row.Id==null ||
+            Rows.Any(x=>x.LocalId==row.LocalId || x.Id==row.Id))throw new DocumentConflictException();
+        var current=Rows.Select(x=>x.LocalId).ToHashSet();
+        if(!order.Where(current.Contains).SequenceEqual(Rows.Select(x=>x.LocalId)))
+            throw new DocumentRuleException("После удаления изменился порядок строк. Сверьте состав.");
+        var pos=order.Take(position).Count(current.Contains);
+        return new(this,Rows.Insert(pos,_original[index]));
+    }
+
     /// <summary>Переносит после локального ключа. Пустой ключ означает начало.</summary>
     public DocumentSection<T> MoveAfter(Guid local,Guid after)
     {

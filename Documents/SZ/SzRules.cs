@@ -25,11 +25,14 @@ public sealed record SinglePayment(int Year,int RecipientId,int RecipientRSId,st
     /// <summary>Загружает цельный набор из настроек. Ошибочные или отсутствующие реквизиты исключают применение.</summary>
     public static SinglePayment? From(string? year,string? recipient,string? account,string? kbk,string? purpose)=>
         int.TryParse(year,out var y) && int.TryParse(recipient,out var r) && int.TryParse(account,out var a) &&
-        r>0 && a>0 && !string.IsNullOrWhiteSpace(kbk) && !string.IsNullOrWhiteSpace(purpose)
-            ?new(y,r,a,kbk,purpose):null;
+        y>=2000 && y<=DateTime.Today.Year && r>0 && a>0 && Usable(kbk,purpose)
+            ?new(y,r,a,kbk!,purpose!):null;
+    private static bool Usable(string? kbk,string? purpose)=>
+        !string.IsNullOrWhiteSpace(kbk) && kbk.Length<=50 && !string.IsNullOrWhiteSpace(purpose) &&
+        purpose.Length<=210 && DocumentValues.Representable(kbk) && DocumentValues.Representable(purpose);
     /// <summary>Отказ не меняет обычные обязательные поля.</summary>
     public bool Matches(TaxPayment x)=>Year>=2000 && Year<=DateTime.Today.Year && RecipientId>0 && RecipientRSId>0 &&
-        !string.IsNullOrWhiteSpace(Kbk) && !string.IsNullOrWhiteSpace(Purpose) && x.Recipient==RecipientId && x.Account==RecipientRSId &&
+        Usable(Kbk,Purpose) && x.Recipient==RecipientId && x.Account==RecipientRSId &&
         x.Kbk==Kbk && x.Purpose==Purpose && x.Okato=="" && x.Oktmo=="";
 }
 
@@ -192,14 +195,29 @@ public static class SzRules
         }
     }
 
+    /// <summary>Суммы, которые при чтении нельзя ни скрыть, ни прибавить к текущему итогу.</summary>
+    public static IEnumerable<Contribution> Hidden(Contributions fund,Generations profile)=>
+        Lines(fund,true,profile).Except(Lines(fund,profile:profile)).Where(x=>x.Amount!=null);
+
+    /// <summary>При смене поколения одинаковый номер поля может относиться к другому платежу.</summary>
+    public static Contribution[] Incompatible(Contributions before,Contributions after,Generations profile)
+    {
+        var next=Lines(after,profile:profile).ToArray();
+        return [..Lines(before,profile:profile).Where(x=>(x.Amount!=null || x.Registration!="") &&
+            !next.Any(y=>y.Number==x.Number && y.Part==x.Part)).Concat(Hidden(before,profile))];
+    }
+
+    private static bool ValidMoney(decimal value)=>value>0 && decimal.Round(value,2)==value;
+
     /// <summary>Разрешённые части для сохранённого платежа. Пустой период имеет только начальную раскладку.</summary>
     public static IEnumerable<Contribution> Payable(Contributions fund,Generations profile)
     {
         if(!profile.Valid || string.IsNullOrWhiteSpace(fund.Period))return [];
         var lines=Lines(fund,profile:profile).ToArray();
-        if(lines.Any(x=>x.Part<0) || lines.Sum(x=>x.Amount)!=fund.Amount ||
-           Lines(fund,true,profile).Except(lines).Any(x=>x.Amount!=null))return [];
-        return lines.Where(x=>x.Amount>0 && !string.IsNullOrWhiteSpace(x.Registration));
+        if(fund.Amount is not >0 || lines.Any(x=>x.Part<0 || x.Amount is decimal gross &&
+                (!ValidMoney(gross) || string.IsNullOrWhiteSpace(x.Registration))) ||
+            lines.Sum(x=>x.Amount)!=fund.Amount || Hidden(fund,profile).Any())return [];
+        return lines.Where(x=>x.Amount>0);
     }
 
     /// <summary>Исторические территориальные коды определяются датой документа.</summary>
@@ -263,10 +281,10 @@ public static class SzRules
         if (tax is not Contributions c) yield break;
         if(profile is {Valid:false})yield return new("Period","Некорректны границы периодов взносов.");
         var lines=Lines(c,false,profile).ToArray();
-        if (Lines(c,true,profile).Except(lines).Any(x=>x.Amount!=null)) yield return new("Period","Остались суммы другого периода.");
+        if (Hidden(c,profile??Generations.Legacy).Any()) yield return new("Period","Остались суммы другого периода.");
         foreach (var x in lines.Where(x=>x.Amount!=null))
         {
-            if (x.Amount<=0 || decimal.Round(x.Amount!.Value,2)!=x.Amount)
+            if (!ValidMoney(x.Amount!.Value))
                 yield return new($"Sum{x.Number}",$"Проверьте сумму взноса «{x.Caption}».");
             if(string.IsNullOrWhiteSpace(x.Registration))
                 yield return new($"Reg{x.Number}",$"Укажите регистрационный номер для «{x.Caption}».");

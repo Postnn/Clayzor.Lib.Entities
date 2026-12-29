@@ -120,7 +120,7 @@ public sealed partial class SqlDocumentStore<T>
                 var args=new DynamicParameters();
                 args.Add("ParentDocID",added.BasisId);
                 args.Add("ChildDocID",id);
-                args.Add("FildID",added.FieldId);
+                args.Add("FildID",added.FieldId,DbType.Int32);
                 args.Add("Result",dbType:DbType.Int32,direction:ParameterDirection.ReturnValue);
                 await db.ExecuteWithSqlContextAsync(new(SQLQueries.SP_DocumentLink,args,tx,
                     commandType:CommandType.StoredProcedure,cancellationToken:ct));

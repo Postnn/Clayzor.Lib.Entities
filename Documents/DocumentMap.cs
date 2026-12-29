@@ -71,9 +71,13 @@ public sealed class DocumentField<T> where T : class
 
     /// <summary>Привязывает поле метаданных к конкретному ключу и CLR-типу полного набора.</summary>
     public static DocumentField<T> Section<TRow>(int id,int kind,string key) where TRow:notnull =>
+        Section<TRow>(id,kind,key,usesDocumentKey:false);
+
+    /// <summary>Привязывает секцию с явно объявленным ожиданием колонки ключа документа.</summary>
+    public static DocumentField<T> Section<TRow>(int id,int kind,string key,bool usesDocumentKey) where TRow:notnull =>
         new(id,"",kind,FieldPurpose.Section,true,null,-1,null,null,null)
         {
-            SectionKey=key,
+            SectionKey=key,UsesDocumentKey=usesDocumentKey,
             HasValue=input=>!input.Sections.Get<TRow>(key).Rows.IsEmpty
         };
 
@@ -82,12 +86,13 @@ public sealed class DocumentField<T> where T : class
         new(id,"",kind,FieldPurpose.Computed,false,null,-1,null,null,null) { HasValue=hasValue };
 
     // Владелец секции хранится в ключе документа, вне скалярного вектора.
-    internal bool UsesOwner(DocumentFieldInfo info) => Purpose==FieldPurpose.Section &&
+    private bool UsesDocumentKey {get;init;}
+    internal bool UsesOwner(DocumentFieldInfo info) => UsesDocumentKey && Purpose==FieldPurpose.Section &&
         SectionKey!=null && info.Id==Id && info.Column=="КодДокумента";
 
     internal void Check(DocumentFieldInfo info)
     {
-        if (!UsesOwner(info) && info.Column!=(_slot?.Name??"") || info.Kind!=_kind || info.Multiple!=_multiple ||
+        if ((UsesDocumentKey?!UsesOwner(info):info.Column!=(_slot?.Name??"")) || info.Kind!=_kind || info.Multiple!=_multiple ||
             info.Scale!=_scale || info.Calculated!=(Purpose==FieldPurpose.Computed) ||
             _required.HasValue && info.Required!=_required ||
             info.Size.HasValue && info.Size!=_slot?.Size)
