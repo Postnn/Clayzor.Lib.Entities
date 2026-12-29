@@ -100,26 +100,37 @@ public static class SQLQueries
         """;
 
     internal const string SzBanks = """
-        SELECT DISTINCT TOP (100) b.КодЛица Id,b.Кличка Title,b.КодТерритории Country
+        SELECT DISTINCT TOP (100) b.КодЛица Id,b.Кличка Title,b.Кличка Name,b.КодТерритории Country,
+           b.ИНН Inn,b.БИК Bic,b.КорСчет Clearing,b.SWIFT Swift,
+           card.КраткоеНазваниеЛат Latin,card.АдресЮридическийЛат Address,card.АдресЮридический LocalAddress
         FROM dbo.vwЛица b JOIN dbo.vwСклады s ON s.КодХранителя=b.КодЛица
-        WHERE s.КодРаспорядителя=@Manager AND s.КодРесурса=@Currency AND s.КодТипаСклада<11
-          AND (@Id IS NULL OR b.КодЛица=@Id) AND (@Id IS NOT NULL OR b.Кличка LIKE @Search OR b.БИК LIKE @Search OR b.КорСчет LIKE @Search)
+        JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        OUTER APPLY (SELECT TOP 1 КраткоеНазваниеЛат,АдресЮридическийЛат,АдресЮридический FROM dbo.vwКарточкиЮрЛиц y
+             WHERE y.КодЛица=b.КодЛица AND y.От<=@Date AND (y.До IS NULL OR @Date<y.До)
+             ORDER BY y.От DESC,y.КодКарточкиЮрЛица DESC) card
+        WHERE (@Manager IS NULL OR s.КодРаспорядителя=@Manager) AND s.КодРесурса=@Currency AND s.КодТипаСклада<11
+          AND (@Kind IS NULL OR s.КодТипаСклада=@Kind)
+          AND (@BankArea=0 OR @BankArea=1 AND b.КодТерритории=188 OR @BankArea=-1 AND b.КодТерритории>0 AND b.КодТерритории<>188)
+          AND (@Intermediary=0 OR @BankArea<>1 OR m.КодТерритории>0 AND m.КодТерритории<>188)
+          AND (@Id IS NULL OR b.КодЛица=@Id) AND (@Id IS NOT NULL OR b.Кличка LIKE @Search OR b.БИК LIKE @Search
+               OR b.КорСчет LIKE @Search OR b.ИНН LIKE @Search OR b.SWIFT LIKE @Search OR card.КраткоеНазваниеЛат LIKE @Search)
           AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
           AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
           AND (NULLIF(NULLIF(s.Склад,''),'-') IS NOT NULL OR NULLIF(NULLIF(s.IBAN,''),'-') IS NOT NULL)
-          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(@Manager)>0
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
         ORDER BY b.Кличка,b.КодЛица
         """;
 
     internal const string SzPeople = """
         SELECT TOP (60) p.КодЛица Id, p.Кличка + ISNULL(' · ' + NULLIF(ИНН,''),'') + ISNULL(' / '+NULLIF(card.КПП,''),'') Title,
             КодТерритории Country, Проверено Verified,КодБизнесПроекта Manager,
-            card.КраткоеНазваниеЛат Latin,card.АдресЮридическийЛат Address
+            card.КраткоеНазваниеЛат Latin,card.АдресЮридическийЛат Address,card.АдресЮридический LocalAddress,
+            p.Кличка Name,p.ИНН Inn,card.КПП Kpp,p.БИК Bic,p.КорСчет Clearing,p.SWIFT Swift
         FROM dbo.vwЛица p
-        OUTER APPLY (SELECT TOP 1 КПП,КраткоеНазваниеЛат,АдресЮридическийЛат FROM dbo.vwКарточкиЮрЛиц y
+        OUTER APPLY (SELECT TOP 1 КПП,КраткоеНазваниеЛат,АдресЮридическийЛат,АдресЮридический FROM dbo.vwКарточкиЮрЛиц y
              WHERE y.КодЛица=p.КодЛица AND y.От<=@Date AND (y.До IS NULL OR @Date<y.До)
              ORDER BY y.От DESC,y.КодКарточкиЮрЛица DESC) card
-        WHERE (@Id IS NULL OR КодЛица=@Id) AND (@Id IS NOT NULL OR Кличка LIKE @Search OR ИНН LIKE @Search)
+        WHERE (@Id IS NULL OR КодЛица=@Id) AND (@Id IS NOT NULL OR Кличка LIKE @Search OR ИНН LIKE @Search OR card.КраткоеНазваниеЛат LIKE @Search)
           AND (ДатаРождения IS NULL OR ДатаРождения<=@Date) AND (ДатаКонца IS NULL OR ДатаКонца>@Date)
           AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
           AND (@Payer=0 OR КодБизнесПроекта>0) AND (@Government=0 OR ГосОрганизация=1)
@@ -129,11 +140,16 @@ public static class SQLQueries
     internal const string SzAccounts = """
         SELECT TOP (100) s.КодСклада Id, b.Кличка+' · '+COALESCE(NULLIF(s.IBAN,''),s.Склад,'')+
            ISNULL(' · '+NULLIF(s.Филиал,''),'') + ISNULL(' · '+NULLIF(b.БИК,''),'') + ISNULL(' · '+NULLIF(b.КорСчет,''),'') + ISNULL(' · '+NULLIF(b.SWIFT,''),'') Title,
-           s.КодХранителя Bank, s.КодРаспорядителя Manager, s.КодРесурса Currency, b.КодТерритории Country
+           s.КодХранителя Bank, s.КодРаспорядителя Manager, s.КодРесурса Currency, b.КодТерритории Country,
+           COALESCE(NULLIF(NULLIF(s.IBAN,''),'-'),NULLIF(s.Склад,''),CONVERT(varchar(20),s.КодСклада)) Number,
+           s.Филиал Branch,b.Кличка Name,b.ИНН Inn,b.БИК Bic,b.КорСчет Clearing,b.SWIFT Swift
         FROM dbo.vwСклады s JOIN dbo.vwЛица b ON s.КодХранителя=b.КодЛица
-        WHERE s.КодРаспорядителя=@Manager AND s.КодРесурса=@Currency AND (@Id IS NULL OR s.КодСклада=@Id)
+        JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        WHERE (@Manager IS NULL OR s.КодРаспорядителя=@Manager) AND s.КодРесурса=@Currency AND (@Id IS NULL OR s.КодСклада=@Id)
           AND (@Other IS NULL OR s.КодХранителя=@Other)
-          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(@Manager)>0
+          AND (@BankArea=0 OR @BankArea=1 AND b.КодТерритории=188 OR @BankArea=-1 AND b.КодТерритории>0 AND b.КодТерритории<>188)
+          AND (@Intermediary=0 OR @BankArea<>1 OR m.КодТерритории>0 AND m.КодТерритории<>188)
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
           AND s.КодТипаСклада<11 AND (@Kind IS NULL OR s.КодТипаСклада=@Kind)
           AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
           AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
@@ -186,7 +202,7 @@ public static class SQLQueries
         SELECT TOP (60) d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Number,v.Int7 Special,
                d.НомерДокумента+' '+d.НазваниеДокумента Title,v.Money1 Amount,
                CASE WHEN @Manager IN (63,549,175) THEN v.КодРесурса2 ELSE v.КодРесурса1 END Currency,
-               v.КодСклада1 Bank,v.Дата2 Starts,v.Дата3 Ends,
+               v.КодСклада1 Bank,v.Дата2 Starts,v.Дата3 Ends,v.КодСтатьиБюджета SpecialBudget,
                v.КодЛица1 Manager,v.КодЛица2 Other,p.КодТерритории Country,d.ДатаДокумента Stamp
         FROM dbo.vwДокументы d JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
         LEFT JOIN Справочники.dbo.vwЛица p ON p.КодЛица=v.КодЛица1

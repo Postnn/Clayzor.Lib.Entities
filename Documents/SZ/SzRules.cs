@@ -22,6 +22,11 @@ public sealed record Contribution(int Number,decimal? Amount,string Registration
 /// <summary>Подтверждённые параметры ЕНП загружаются только из конфигурации сервера.</summary>
 public sealed record SinglePayment(int Year,int RecipientId,int RecipientRSId,string Kbk,string Purpose)
 {
+    /// <summary>Загружает цельный набор из настроек. Ошибочные или отсутствующие реквизиты исключают применение.</summary>
+    public static SinglePayment? From(string? year,string? recipient,string? account,string? kbk,string? purpose)=>
+        int.TryParse(year,out var y) && int.TryParse(recipient,out var r) && int.TryParse(account,out var a) &&
+        r>0 && a>0 && !string.IsNullOrWhiteSpace(kbk) && !string.IsNullOrWhiteSpace(purpose)
+            ?new(y,r,a,kbk,purpose):null;
     /// <summary>Отказ не меняет обычные обязательные поля.</summary>
     public bool Matches(TaxPayment x)=>Year>=2000 && Year<=DateTime.Today.Year && RecipientId>0 && RecipientRSId>0 &&
         !string.IsNullOrWhiteSpace(Kbk) && !string.IsNullOrWhiteSpace(Purpose) && x.Recipient==RecipientId && x.Account==RecipientRSId &&
@@ -213,7 +218,7 @@ public static class SzRules
         var m=input.Body;
         if (m.Payer is not >0 || m.Recipient is not >0 || m.Account is not >0 || m.Currency is not >0)
             yield return new("Account","Выберите стороны, счёт и валюту.");
-        if (m.Amount is not >0 || decimal.Round(m.Amount.Value,2)!=m.Amount)
+        if (m is not Contributions && (m.Amount is not >0 || decimal.Round(m.Amount.Value,2)!=m.Amount))
             yield return new("Amount","Введите положительную сумму с точностью до копеек.");
         if (m.Due==null || m.Due<input.Header.Date) yield return new("Due","Дата платежа раньше документа или отсутствует.");
         if (string.IsNullOrWhiteSpace(m.Purpose) || m.Purpose.Length>210)
@@ -237,14 +242,17 @@ public static class SzRules
         }
         if (m is not Fiscal tax) yield break;
         if (tax.Currency!=183 || !Options(tax is Contributions?"fund-status":"tax-status").Any(x=>x.Id==tax.Status)) yield return new("Status","Укажите статус плательщика и рубли.");
-        if (tax is TaxPayment payment && (!Options("tax-kind").Any(x=>x.Id==payment.TaxKind) || string.IsNullOrWhiteSpace(payment.Kbk)))
-            yield return new("Kbk","Укажите вид налога и КБК.");
+        if (tax is TaxPayment payment)
+        {
+            if(!Options("tax-kind").Any(x=>x.Id==payment.TaxKind))yield return new("TaxKind","Укажите вид налога.");
+            if(string.IsNullOrWhiteSpace(payment.Kbk))yield return new("Kbk","Укажите КБК.");
+        }
         if (tax is TaxPayment {TaxKind:100} stp && (stp.Okato=="" && stp.Oktmo=="" || single?.RecipientId==stp.Recipient) && single?.Matches(stp)!=true)
             yield return new("TaxKind","Реквизиты ЕНП не подтверждены. Проверьте конфигурацию и получателя.");
         if (tax.Oktmo!="" && !Regex.IsMatch(tax.Oktmo,@"\A[0-9]{8}([0-9]{3})?\z"))
             yield return new("Oktmo","ОКТМО должен содержать 8 или 11 цифр.");
         if (tax.Oktmo=="" && tax.Okato=="" && tax is not TaxPayment {TaxKind:100})
-            yield return new("Oktmo","Укажите ОКАТО или ОКТМО.");
+            yield return new(input.Header.Date.Year<2014?"Okato":"Oktmo","Укажите ОКАТО или ОКТМО.");
         bool valid;
         try { valid=Period(tax.Period)==tax.Period; } catch(DocumentRuleException) { valid=false; }
         if (!valid || tax is Contributions && tax.Period=="")
@@ -257,8 +265,13 @@ public static class SzRules
         var lines=Lines(c,false,profile).ToArray();
         if (Lines(c,true,profile).Except(lines).Any(x=>x.Amount!=null)) yield return new("Period","Остались суммы другого периода.");
         foreach (var x in lines.Where(x=>x.Amount!=null))
-            if (x.Amount<=0 || decimal.Round(x.Amount!.Value,2)!=x.Amount || string.IsNullOrWhiteSpace(x.Registration))
-                yield return new($"Sum{x.Number}","Проверьте сумму и регистрационный номер.");
-        if (lines.Sum(x=>x.Amount)!=c.Amount) yield return new("Amount","Сумма взносов не совпадает с итогом.");
+        {
+            if (x.Amount<=0 || decimal.Round(x.Amount!.Value,2)!=x.Amount)
+                yield return new($"Sum{x.Number}",$"Проверьте сумму взноса «{x.Caption}».");
+            if(string.IsNullOrWhiteSpace(x.Registration))
+                yield return new($"Reg{x.Number}",$"Укажите регистрационный номер для «{x.Caption}».");
+        }
+        if (c.Amount is not >0 || lines.Sum(x=>x.Amount)!=c.Amount)
+            yield return new($"Sum{lines[0].Number}","Проверьте суммы взносов и общий итог.");
     }
 }

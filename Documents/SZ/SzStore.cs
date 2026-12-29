@@ -15,6 +15,22 @@ public sealed class Choice
     public string? Latin {get;init;}
     /// <summary>Адрес на латинице.</summary>
     public string? Address {get;init;}
+    /// <summary>Наименование без составной подписи поиска.</summary>
+    public string? Name {get;init;}
+    /// <summary>Налоговый номер выбранного лица.</summary>
+    public string? Inn {get;init;}
+    /// <summary>Код постановки на учёт из действующей карточки.</summary>
+    public string? Kpp {get;init;}
+    /// <summary>Юридический адрес в русской карточке.</summary>
+    public string? LocalAddress {get;init;}
+    /// <summary>Корреспондентский счёт банка.</summary>
+    public string? Clearing {get;init;}
+    /// <summary>Банковский идентификационный код.</summary>
+    public string? Bic {get;init;}
+    /// <summary>Идентификатор иностранного банка.</summary>
+    public string? Swift {get;init;}
+    /// <summary>Отделение, указанное у расчётного счёта.</summary>
+    public string? Branch {get;init;}
     /// <summary>Территория лица или банка.</summary>
     public int Country {get;init;}
     /// <summary>Подтверждённое лицо.</summary>
@@ -31,6 +47,8 @@ public sealed class Choice
     public string Number {get;init;}="";
     /// <summary>Особый режим номера контракта.</summary>
     public int? Special {get;init;}
+    /// <summary>Корень допустимых статей выбранного договора.</summary>
+    public int? SpecialBudget {get;init;}
     /// <summary>Тип основания.</summary>
     public int Kind {get;init;}
     /// <summary>Ставка в долях.</summary>
@@ -51,6 +69,10 @@ public sealed class Choice
 public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? Currency=null,int? Other=null,
     int? Kind=null,bool Payer=false,bool Government=false)
 {
+    /// <summary>Территория хранителя. 1 для РФ, −1 для других известных стран, 0 без ограничения.</summary>
+    public int BankArea {get;init;}
+    /// <summary>Проверять второе звено цепочки.</summary>
+    public bool Intermediary {get;init;}
     internal string Query => Source switch
     {
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
@@ -61,7 +83,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>
@@ -137,12 +159,17 @@ public static class SzStore
         var body=input.Body;
         var day=body.Due??input.Header.Date;
         await Require(new("person",day,Payer:true),body.Payer);
-        await Require(new("person",day,Government:body is Fiscal),body.Recipient);
+        var recipient=await Require(new("person",day,Government:body is Fiscal),body.Recipient);
         await Require(new("currency",day),body.Currency);
         var currency=body is CurrencyTransfer transfer?transfer.PaymentCurrency:183;
         var account=await Require(new("account",day,body.Recipient,currency,Kind:currency==183?1:2),body.Account);
+        if(body is Fiscal && account.Country!=188)throw new DocumentRuleException("Для налогового платежа нужен рублёвый счёт в банке РФ.");
         if (body is Commercial c)
         {
+            if(c is Correspondent && string.IsNullOrWhiteSpace(recipient.Inn))
+                throw new DocumentRuleException("У получателя не указан ИНН.");
+            if(c is CurrencyTransfer && string.IsNullOrWhiteSpace(account.Swift))
+                throw new DocumentRuleException("У банка получателя не указан SWIFT.");
             if(c.Request!=(original.Content.Body as Commercial)?.Request &&
                (c is not Domestic || access==null || !await access.MayRequest(ct) ||
                 c.Request!=null && (await access.Find(new("request",day),"",c.Request,ct)).Length!=1))
@@ -155,7 +182,8 @@ public static class SzStore
             if(second!=null)
             {
                 var bank=await Require(new("account",day,account.Bank,currency),second);
-                if(c is Correspondent && bank.Country!=188) throw new DocumentRuleException("Нужен российский корреспондент.");
+                if(c is Correspondent && (bank.Country!=188 || string.IsNullOrWhiteSpace(bank.Bic) || string.IsNullOrWhiteSpace(bank.Inn)))
+                    throw new DocumentRuleException("Проверьте территорию, ИНН и БИК российского корреспондента.");
             }
         }
         if(body is Domestic or Correspondent && body.Currency!=183)
