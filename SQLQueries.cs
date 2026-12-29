@@ -55,23 +55,34 @@ public static class SQLQueries
           AND l.ТипСвязи IN (11,12,21,22) AND t.НаличиеФормы>=1 AND t.КодТипаДокумента=@Kind
         """;
 
+    // Связь видна, но тип и сумма дочернего документа недоступны. Идентификатор не возвращаем.
+    private const string SzUnreadableChild = """
+        EXISTS (SELECT 1 FROM dbo.vwДокументы parent
+            JOIN dbo.vwСвязиДокументов relation ON relation.КодДокументаОснования=parent.КодДокумента
+            LEFT JOIN dbo.vwДокументы child ON child.КодДокумента=relation.КодДокументаВытекающего
+            WHERE parent.КодДокумента=@Manager AND child.КодДокумента IS NULL)
+        """;
+
     internal const string SzLinked = """
         SELECT d.КодДокумента Id,d.КодТипаДокумента Kind, d.НомерДокумента Title,d.ДатаДокумента Stamp,v.Money1 Amount,
-           v.КодЛица1 Bank,v.КодЛица2 Other,
-           CASE WHEN @Currency=183 OR @Conversion IS NULL AND @Other=2295 THEN 1
-                WHEN @Kind=2066 AND @Conversion=2 THEN @FixedRate
-                WHEN @Kind=2066 AND @Conversion IN (0,1) AND v.Дата2 IS NOT NULL THEN
+           v.КодЛица1 Bank,v.КодЛица2 Other,v.КодРесурса1 Currency,
+           CASE WHEN v.КодРесурса1=@Currency THEN 1
+                WHEN @Other=2295 OR v.КодРесурса1 IS NULL OR @Currency IS NULL THEN NULL
+                WHEN @Kind=2066 AND v.КодРесурса1=183 AND @Conversion=2 THEN @FixedRate
+                WHEN @Kind=2066 AND v.КодРесурса1=183 AND @Conversion IN (0,1) AND v.Дата2 IS NOT NULL THEN
                     Справочники.dbo.fn_MoneyConverter(@Currency,183,1,DATEADD(day,-@Conversion,v.Дата2),4)
-                WHEN @Kind<>2066 THEN v.Decimal1 END Fraction,
+                WHEN @Kind<>2066 AND @Conversion IS NOT NULL THEN v.Decimal1 END Fraction,
            ISNULL((SELECT MAX(CONVERT(int,s.ТипПодписи))+1 FROM dbo.ПодписиДокументов s
-              WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL AND s.КодПодписиДокумента>0),0) Manager
+              WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL AND s.КодПодписиДокумента>0),0) Manager,
+           CASE WHEN v.КодДокумента IS NULL THEN 1 ELSE 0 END MissingBody
         FROM dbo.vwДокументы d JOIN dbo.ТипыДокументов t ON d.КодТипаДокумента=t.КодТипаДокумента
         JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=@Kind AND t.L>=root.L AND t.R<=root.R
         LEFT JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
         WHERE EXISTS(SELECT 1 FROM dbo.vwСвязиДокументов x JOIN dbo.vwДокументы b ON b.КодДокумента=x.КодДокументаОснования
             WHERE x.КодДокументаВытекающего=d.КодДокумента AND b.КодДокумента=@Manager AND b.КодТипаДокумента=@Other)
-        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
-        """;
+        UNION ALL
+        SELECT 0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,1 WHERE
+        """ + " " + SzUnreadableChild + " ORDER BY Stamp DESC,Id DESC";
 
     internal const string SzCandidates = """
         SELECT TOP (60) d.КодДокумента Id,d.НомерДокумента+' '+d.НазваниеДокумента Title,d.КодТипаДокумента Kind
@@ -149,6 +160,16 @@ public static class SQLQueries
           AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
           AND (@Payer=0 OR КодБизнесПроекта>0) AND (@Government=0 OR ГосОрганизация=1)
         ORDER BY Кличка,КодЛица
+        """;
+
+    // Только проверка принадлежности второго звена. Срок и доступность первого счёта проверяются отдельно.
+    internal const string SzAccountBank = """
+        SELECT s.КодСклада Id,s.КодХранителя Bank FROM dbo.vwСклады s
+        JOIN dbo.vwЛица b ON b.КодЛица=s.КодХранителя
+        JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        WHERE s.КодСклада=@Id AND s.КодРаспорядителя=@Manager AND s.КодРесурса=@Currency AND s.КодТипаСклада=@Kind
+          AND (@BankArea=0 OR @BankArea=-1 AND b.КодТерритории>0 AND b.КодТерритории<>188)
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
         """;
 
     internal const string SzAccounts = """
@@ -232,7 +253,7 @@ public static class SQLQueries
                origin.ContractId AgreementId,
                CASE WHEN d.КодТипаДокумента IN (2078,2145,2176) AND cv.КодСотрудника1>0 THEN
                     CASE WHEN EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s
-                        WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL
+                        WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL AND s.КодПодписиДокумента>0
                           AND (s.КодСотрудника=cv.КодСотрудника1 OR s.КодСотрудникаЗА=cv.КодСотрудника1))
                     THEN 1 ELSE 0 END END CuratorSigned,
                v.КодСклада1 Bank,v.Дата2 Starts,v.Дата3 Ends,v.КодСтатьиБюджета SpecialBudget,
@@ -267,14 +288,18 @@ public static class SQLQueries
         WHERE c.КодДокумента=@Manager AND d.ДатаДокумента<@Date AND d.КодТипаДокумента IN (2066,2259)
           AND EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s WHERE s.КодДокумента=d.КодДокумента
             AND s.КодПодписиДокумента>0 AND s.КодИзображенияДокумента IS NULL AND s.ТипПодписи=1)
+          AND NOT EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов l WHERE l.КодДокументаОснования=@Other
+            AND l.КодДокументаВытекающего=d.КодДокумента)
           AND NOT EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов y LEFT JOIN dbo.vwДокументы b
             ON b.КодДокумента=y.КодДокументаОснования WHERE y.КодДокументаВытекающего=d.КодДокумента
             AND (b.КодТипаДокумента IN (2078,2145,2176,2283,2284) OR b.КодДокумента IS NULL))
-        """;
+        UNION ALL
+        SELECT 0,0,NULL,NULL WHERE
+        """ + " " + SzUnreadableChild;
 
     internal const string SzCashFlow = """
-        SELECT DISTINCT d.КодДокумента Id,d.КодТипаДокумента Kind,v.Money1 Amount,v.КодРесурса1 Currency,
-            edge.ParentId Other,edge.Marker Special
+        SELECT DISTINCT ISNULL(d.КодДокумента,0) Id,d.КодТипаДокумента Kind,v.Money1 Amount,v.КодРесурса1 Currency,
+            edge.ParentId Other,edge.Marker Special,CASE WHEN v.КодДокумента IS NULL THEN 1 ELSE 0 END MissingBody
         FROM (
             SELECT k.КодДокумента DocId,0 ParentId,0 Marker FROM dbo.vwДокументы k WHERE k.КодДокумента IN @Members
             UNION ALL
@@ -283,17 +308,17 @@ public static class SQLQueries
                     THEN 1 ELSE 0 END
             FROM dbo.vwДокументы k
             JOIN dbo.vwСвязиДокументов x ON k.КодДокумента IN (x.КодДокументаОснования,x.КодДокументаВытекающего)
-            JOIN dbo.vwДокументы n ON n.КодДокумента=CASE WHEN k.КодДокумента=x.КодДокументаОснования
+            LEFT JOIN dbo.vwДокументы n ON n.КодДокумента=CASE WHEN k.КодДокумента=x.КодДокументаОснования
                 THEN x.КодДокументаВытекающего ELSE x.КодДокументаОснования END
             WHERE k.КодДокумента IN @Members AND (
                 k.КодТипаДокумента IN (2283,2284,2078,2145,2176) AND k.КодДокумента=x.КодДокументаОснования
-                    AND n.КодТипаДокумента IN (2066,2259)
+                    AND (n.КодДокумента IS NULL OR n.КодТипаДокумента IN (2066,2259))
                 OR k.КодТипаДокумента IN (2066,2259) AND k.КодДокумента=x.КодДокументаВытекающего
-                    AND n.КодТипаДокумента IN (2283,2284,2078,2145,2176)
+                    AND (n.КодДокумента IS NULL OR n.КодТипаДокумента IN (2283,2284,2078,2145,2176))
                 OR k.КодТипаДокумента IN (2078,2145,2176) AND n.КодТипаДокумента IN (2283,2284))
-        ) edge JOIN dbo.vwДокументы d ON d.КодДокумента=edge.DocId
+        ) edge LEFT JOIN dbo.vwДокументы d ON d.КодДокумента=edge.DocId
         LEFT JOIN dbo.vwДокументыДанные v ON v.КодДокумента=d.КодДокумента
-        WHERE d.КодТипаДокумента IN (2283,2284,2078,2145,2176) OR
+        WHERE d.КодДокумента IS NULL OR d.КодТипаДокумента IN (2283,2284,2078,2145,2176) OR
           (d.КодТипаДокумента IN (2066,2259) AND EXISTS
             (SELECT 1 FROM dbo.ПодписиДокументов s WHERE s.КодДокумента=d.КодДокумента AND s.КодПодписиДокумента>0
                AND s.КодИзображенияДокумента IS NULL AND s.ТипПодписи=1)

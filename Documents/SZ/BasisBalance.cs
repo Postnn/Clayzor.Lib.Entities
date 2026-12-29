@@ -66,9 +66,9 @@ public static class BasisBalance
         var due=sum-paid;
         if(due>memo && contract!=null)
         {
-            var advances=(await directory.Find(new("advances",date,contract.BasisId),"",null,ct))
+            var advances=(await directory.Find(new("advances",date,contract.BasisId,Other:links.DocumentId),"",null,ct))
                 .Where(x=>!documents.ContainsKey(x.Id)).DistinctBy(x=>x.Id).ToArray();
-            if(advances.Any(x=>x.MissingBody || x.Currency!=currency || x.Amount==null))
+            if(advances.Any(x=>x.Id<=0 || x.MissingBody || x.Currency!=currency || x.Amount==null))
                 throw new DocumentRuleException("Не подтверждены сумма или валюта аванса.");
             var advance=advances.Sum(x=>x.Amount!.Value);
             if(due-memo==advance)due-=advance;

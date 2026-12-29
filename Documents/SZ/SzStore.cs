@@ -98,7 +98,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     public bool Intermediary {get;init;}
     internal string Query => Source switch
     {
-        "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
+        "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"account-bank"=>SQLQueries.SzAccountBank,"currency"=>SQLQueries.SzCurrencies,
         "cash-flow"=>SQLQueries.SzCashFlow,"advances"=>SQLQueries.SzAdvances,"fee"=>SQLQueries.SzFee,
         "passports"=>SQLQueries.SzPassports,"contract-lines"=>SQLQueries.SzContractLines,"invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
         "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
@@ -192,11 +192,16 @@ public static class SzStore
         }
         var body=input.Body;
         var day=body.Due??input.Header.Date;
-        await Require(new("person",day,Payer:true),body.Payer);
+        var payer=await Require(new("person",day,Payer:true),body.Payer);
         var recipient=await Require(new("person",day,Government:body is Fiscal),body.Recipient);
+        if(!payer.Verified || !recipient.Verified)
+            throw new DocumentRuleException("Плательщик или получатель не прошёл проверку. Повторите выбор.");
         await Require(new("currency",day),body.Currency);
         var currency=body is CurrencyTransfer transfer?transfer.PaymentCurrency:183;
-        var account=await Require(new("account",day,body.Recipient,currency,Kind:currency==183?1:2),body.Account);
+        var account=await Require(new SzFilter("account",day,body.Recipient,currency,Kind:currency==183?1:2)
+            {BankArea=body is Correspondent?-1:body is CurrencyTransfer?0:1},body.Account);
+        if(account.Id!=body.Account || account.Manager!=body.Recipient || account.Currency!=currency || account.Bank<=0)
+            throw new DocumentRuleException("Проверьте распорядителя, валюту и хранителя счёта получателя.");
         if(body is Fiscal && account.Country!=188)throw new DocumentRuleException("Для налогового платежа нужен рублёвый счёт в банке РФ.");
         if (body is Commercial c)
         {
@@ -215,7 +220,10 @@ public static class SzStore
             var second=c switch {Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null};
             if(second!=null)
             {
-                var bank=await Require(new("account",day,account.Bank,currency),second);
+                var bank=await Require(new SzFilter("account",day,account.Bank,currency)
+                    {Intermediary=true,BankArea=c is Correspondent?1:0},second);
+                if(bank.Id!=second || bank.Manager!=account.Bank || bank.Currency!=currency || bank.Bank<=0)
+                    throw new DocumentRuleException("Счёт корреспондента не соответствует банку получателя или валюте платежа.");
                 if(c is Correspondent && (bank.Country!=188 || string.IsNullOrWhiteSpace(bank.Bic) || string.IsNullOrWhiteSpace(bank.Inn)))
                     throw new DocumentRuleException("Проверьте территорию, ИНН и БИК российского корреспондента.");
             }
@@ -245,7 +253,7 @@ public static class SzStore
             var filter=new SzFilter("basis",day,field,Other:original.Type.Code);
             var active=input.Links.Items.Where(x=>x.FieldId==field).ToDictionary(x=>x.BasisId);
             var passport=input.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
-            if(passport!=null && (passport.Id==0 || input.Links.Added.Concat(input.Links.Removed).Any(x=>x.FieldId is 63 or 549 or 175)))
+            if(passport!=null)
             {
                 if(contract==null)throw new DocumentRuleException("Проверьте договор паспорта сделки.");
                 await Require(new("passports",day,contract),passport.BasisId);

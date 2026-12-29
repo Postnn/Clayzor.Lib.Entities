@@ -9,7 +9,7 @@ public static class BasisImport
     public static bool Monetary(int kind)=>kind is 2283 or 2078 or 2145 or 2176 or 2070;
 
     /// <summary>Состав фактуры читается целиком. Недоступный элемент блокирует зависимое действие.</summary>
-    internal static void RequireSources(IReadOnlyCollection<Choice> rows)
+    public static void RequireSources(IReadOnlyCollection<Choice> rows)
     {
         if(rows.Count==0 || rows.Any(x=>x.Id<=0 || x.Kind is not (2078 or 2145 or 2176)) ||
             rows.DistinctBy(x=>x.Id).Count()!=rows.Count)

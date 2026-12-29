@@ -157,7 +157,7 @@ public static class Settlement
     }
 
     /// <summary>Остаток после завершённых документов, с учётом обратных платежей.</summary>
-    public static decimal Balance(decimal amount,int recipient,IEnumerable<Choice> transfers)
+    public static decimal Balance(decimal amount,int recipient,IEnumerable<Choice> transfers,int? requiredCurrency=null)
     {
         var balance=amount;
         foreach(var x in transfers.Where(x=>x.Manager==2).DistinctBy(x=>x.Id))
@@ -165,6 +165,8 @@ public static class Settlement
             if(x.Other<=0 || x.Bank<=0)
                 throw new DocumentRuleException("Не подтверждены стороны завершённой операции.");
             if(x.Other!=recipient && x.Bank!=recipient)continue;
+            if(requiredCurrency!=null && (requiredCurrency<=0 || x.Currency!=requiredCurrency || x.Fraction!=1))
+                throw new DocumentRuleException("Валюты завершённого перевода и суммы записки не совпадают.");
             if(x.Amount==null || x.Fraction is not >0)throw new DocumentRuleException("Не подтверждена сумма или курс операции.");
             balance+=(x.Other==recipient?-1:1)*x.Amount.Value/x.Fraction.Value;
         }

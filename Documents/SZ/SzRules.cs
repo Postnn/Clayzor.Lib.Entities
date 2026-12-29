@@ -30,9 +30,9 @@ public sealed record SinglePayment(int Year,int RecipientId,int RecipientRSId,st
     private static bool Usable(string? kbk,string? purpose)=>
         !string.IsNullOrWhiteSpace(kbk) && kbk.Length<=50 && !string.IsNullOrWhiteSpace(purpose) &&
         purpose.Length<=210 && DocumentValues.Representable(kbk) && DocumentValues.Representable(purpose);
+    internal bool Enabled=>Year>=2000 && Year<=DateTime.Today.Year && RecipientId>0 && RecipientRSId>0 && Usable(Kbk,Purpose);
     /// <summary>Отказ не меняет обычные обязательные поля.</summary>
-    public bool Matches(TaxPayment x)=>Year>=2000 && Year<=DateTime.Today.Year && RecipientId>0 && RecipientRSId>0 &&
-        Usable(Kbk,Purpose) && x.Recipient==RecipientId && x.Account==RecipientRSId &&
+    public bool Matches(TaxPayment x)=>Enabled && x.Recipient==RecipientId && x.Account==RecipientRSId &&
         x.Kbk==Kbk && x.Purpose==Purpose && x.Okato=="" && x.Oktmo=="";
 }
 
@@ -255,7 +255,8 @@ public static class SzRules
     }
 
     /// <summary>Признаки архивного платежа с отдельной защищённой группой реквизитов.</summary>
-    public static bool StoredSingle(TaxPayment payment)=>payment is
+    public static bool StoredSingle(TaxPayment payment,SinglePayment? single)=>
+        single is {Enabled:true} && single.RecipientId==payment.Recipient && payment is
         {TaxKind:100,Recipient:>0,Account:>0,Okato:"",Oktmo:""} &&
         !string.IsNullOrWhiteSpace(payment.Kbk) && !string.IsNullOrWhiteSpace(payment.Purpose);
 
@@ -265,7 +266,7 @@ public static class SzRules
         if(source.Id==0)yield break; // У новой ЭФ применяется обычная проверка ниже.
         var old=source.Content.Body;
         var tax=input.Body;
-        if(source.HasForm && StoredSingle(old))
+        if(source.HasForm && StoredSingle(old,single))
         {
             if(tax.TaxKind!=old.TaxKind || old.Account!=tax.Account || old.Recipient!=tax.Recipient || old.Kbk!=tax.Kbk ||
                 old.Purpose!=tax.Purpose || old.Okato!=tax.Okato || old.Oktmo!=tax.Oktmo)
@@ -276,7 +277,7 @@ public static class SzRules
     }
 
     private static bool InvalidSingle(TaxPayment stp,SinglePayment? single)=>stp.TaxKind==100 &&
-        (stp.Okato=="" && stp.Oktmo=="" || single?.RecipientId==stp.Recipient) && single?.Matches(stp)!=true;
+        stp.Okato=="" && stp.Oktmo=="" && single?.Matches(stp)!=true;
 
     /// <summary>Пересчёт итогов и отказ при недостоверном вводе.</summary>
     public static IEnumerable<DocumentIssue> Check<T>(DocumentContent<T> input) where T:Memo => Check(input,null);
