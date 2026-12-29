@@ -64,7 +64,7 @@ public class BudgetLineDirectory(DbManager documents, DbManager users)
         var creating = command.Action is BudgetLineAction.Create or BudgetLineAction.Copy;
         var sorting = command.Action == BudgetLineAction.Reorder;
         var deleting = command.Action == BudgetLineAction.Delete;
-        var parent = sorting || deleting ? row!.Parent : target?.Id;
+        var parent = sorting || deleting || command.PreserveParent ? row!.Parent : target?.Id;
         ct.ThrowIfCancellationRequested();
         return await documents.ExecuteWriteScalarAsync<int>(SQLQueries.ChangeBudgetLine(command.Action), new
         {

@@ -101,6 +101,8 @@ public sealed record BudgetLineChange(BudgetLineAction Action, BudgetLine? Origi
     public int? PositionL { get; init; }
     /// <summary>Использовать L следующего соседа вместо обмена или reparent.</summary>
     public bool UseNextPosition { get; init; }
+    /// <summary>При переименовании сохранить исходного родителя, не обращаясь к нему вне области.</summary>
+    public bool PreserveParent { get; init; }
 
     /// <summary>Проверяет структуру команды до SQL; сервер повторяет проверку под блокировками.</summary>
     public void Validate(BudgetLineRights rights, int? rootId)
@@ -120,7 +122,7 @@ public sealed record BudgetLineChange(BudgetLineAction Action, BudgetLine? Origi
         if (rootId.HasValue && (Action == BudgetLineAction.Create && Target == null ||
             Action == BudgetLineAction.Delete && Original?.Id == rootId ||
             Action is BudgetLineAction.Move or BudgetLineAction.Reorder && Original?.Id == rootId ||
-            Action == BudgetLineAction.Edit && Original?.Id == rootId && Original.Parent != Target?.Id))
+            Action == BudgetLineAction.Edit && Original?.Id == rootId && !PreserveParent && Original.Parent != Target?.Id))
             throw new FormatException("Операция выходит за ограничивающий корень.");
         if (Action == BudgetLineAction.Reorder && (Target == null || Original!.Parent != Target.Parent))
             throw new FormatException("Для перестановки нужен сосед с тем же родителем.");
