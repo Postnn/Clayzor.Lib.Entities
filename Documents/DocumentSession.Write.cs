@@ -46,6 +46,9 @@ public sealed partial class DocumentSession<T> where T:class
     /// <summary>Перед любой потенциальной записью оболочка подтверждает сохранность ввода в живом редакторе.</summary>
     public Func<CancellationToken,Task>? ProtectInputAsync { private get; set; }
 
+    /// <summary>Освобождает защиту одной фазы только после определённого исхода или отмены до отправки.</summary>
+    public Action? ReleaseProtection { private get; set; }
+
     /// <summary>Восстановление может только запретить действие, но не снять существующий запрет.</summary>
     public void BlockUncertain(DocumentPending pending)
     {
@@ -83,6 +86,10 @@ public sealed partial class DocumentSession<T> where T:class
                 throw;
             }
         }
-        finally { _sending=null; }
+        finally
+        {
+            _sending=null;
+            if (_uncertain==null) ReleaseProtection?.Invoke();
+        }
     }
 }

@@ -270,19 +270,18 @@ public sealed class VacationRoster(IVacationReplacements data)
             }
             var target=original??desired!;
             var pending=new DocumentPending(DocumentPhase.Related,saved.Id,target.LocalId,target.Id,target.DeputyId);
-            var result=await editor.SendAsync(pending,()=>
+            var result=await editor.SendAsync(pending,async ()=>
             {
                 started=true;
-                return data.ApplyAsync(saved,local ? null : original,desired,ct);
+                var receipt=await data.ApplyAsync(saved,local ? null : original,desired,ct);
+                // До проверки квитанции фаза ещё не завершена и снимок должен оставаться защищённым.
+                if (desired!=null && receipt==null || receipt!=null && (receipt.Id is not >0 || receipt.DocumentId!=saved.Id ||
+                    receipt.EmployeeId!=saved.Content.Body.EmployeeId || receipt.Version==null ||
+                    receipt.LocalId!=target.LocalId || receipt.DeputyId!=target.DeputyId ||
+                    receipt.State!=ReplacementState.Saved || original?.Id!=null && receipt.Id!=original.Id))
+                    throw new DocumentWriteException("База не подтвердила ключ замещения.",true,new InvalidOperationException());
+                return receipt;
             },ct);
-            if ((desired!=null && result==null) || result!=null && (result.Id is not >0 || result.DocumentId!=saved.Id ||
-                result.EmployeeId!=saved.Content.Body.EmployeeId || result.Version==null ||
-                result.LocalId!=(original??desired)!.LocalId || result.DeputyId!=(original??desired)!.DeputyId ||
-                result.State!=ReplacementState.Saved || original?.Id!=null && result.Id!=original.Id))
-            {
-                editor.BlockUncertain(pending);
-                throw new DocumentWriteException("База не подтвердила ключ замещения.",true,new InvalidOperationException());
-            }
             Replace(original,result);
             IndependentChanges=true;
             AcceptedChanges++;
