@@ -79,6 +79,17 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
 {
     /// <summary>База для конвертации без промежуточного округления курса единицы.</summary>
     public decimal? Principal {get;init;}
+    /// <summary>Режим пересчёта поручения из сохранённой редакции родителя.</summary>
+    public int? Conversion {get;init;}
+    /// <summary>Фиксированный курс применяется только при соответствующем режиме.</summary>
+    public decimal? FixedRate {get;init;}
+    /// <summary>Для сверки остатка берутся параметры той СЗ, для которой читается список.</summary>
+    public SzFilter WithConversion(Memo parent)=>parent switch
+    {
+        Domestic d=>this with {Conversion=d.Mode,FixedRate=d.Mode==2?d.Rate:null},
+        Correspondent c=>this with {Conversion=c.Mode,FixedRate=c.Mode==2?c.Rate:null},
+        _=>this
+    };
     /// <summary>Территория хранителя. 1 для РФ, −1 для других известных стран, 0 без ограничения.</summary>
     public int BankArea {get;init;}
     /// <summary>Проверять второе звено цепочки.</summary>
@@ -93,7 +104,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Conversion,FixedRate,Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>
@@ -172,7 +183,7 @@ public static class SzStore
         {
             if (id is not >0) throw new DocumentRuleException("Не выбран обязательный реквизит.");
             var sql=filter.Query;
-            if(filter.Source is not ("budget" or "basis")) sql=sql.Replace("dbo.","Справочники.dbo.");
+            if(filter.Source is not ("budget" or "basis" or "passports")) sql=sql.Replace("dbo.","Справочники.dbo.");
             return (await db.QueryWithSqlContextAsync<Choice>(new(sql,filter.Args(id),tx,cancellationToken:ct)))
                 .SingleOrDefault()??throw new DocumentRuleException("Реквизиты недоступны или изменились. Повторите выбор.");
         }
@@ -230,6 +241,12 @@ public static class SzStore
             var field=body is Domestic?74:body is Correspondent?550:176;
             var filter=new SzFilter("basis",day,field,Other:original.Type.Code);
             var active=input.Links.Items.Where(x=>x.FieldId==field).ToDictionary(x=>x.BasisId);
+            var passport=input.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
+            if(passport!=null && (passport.Id==0 || input.Links.Added.Concat(input.Links.Removed).Any(x=>x.FieldId is 63 or 549 or 175)))
+            {
+                if(contract==null)throw new DocumentRuleException("Проверьте договор паспорта сделки.");
+                await Require(new("passports",day,contract),passport.BasisId);
+            }
             foreach(var link in active.Values.Where(x=>x.Id==0 || x.BasisType==2324 || BasisImport.Monetary(x.BasisType) && x.BasisType!=2070))
             {
                 var selected=await Require(filter,link.BasisId);
@@ -331,7 +348,7 @@ public static class SzStore
                 new {Owner=id},tx,cancellationToken:ct));
             var written=new Dictionary<int,Guid>();
             var plan=set.Plan();
-            var reordered=plan.Any(x=>x.Before!=null && x.After!=null && x.Before.Data==x.After.Data);
+            var reordered=set.Reordered;
             foreach(var change in plan)
             {
                 var before=change.Before;

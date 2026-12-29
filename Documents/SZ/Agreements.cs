@@ -72,6 +72,14 @@ public static class Agreements
                 if(party is CurrencyTransfer other)party=other with {CorrespondentAccount=null};
             }
         }
+        var oldPassport=links.Items.SingleOrDefault(x=>x.FieldId==passport && x.BasisType==2166);
+        if(oldPassport!=null &&
+           (await directory.Find(new("passports",day,id),"",oldPassport.BasisId,ct)).Length!=1)
+        {
+            if(!await confirm("Паспорт сделки не относится к новому договору. Снять прежнюю связь и проверить новый паспорт?"))
+                throw new DocumentRuleException("Договор не заменён. Проверьте прежний паспорт сделки.");
+            links=links.Set(passport);
+        }
         if(!links.Items.Any(x=>x.FieldId==passport))
         {
             var choices=await directory.Find(new("passports",day,id),"",null,ct);

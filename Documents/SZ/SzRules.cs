@@ -143,7 +143,7 @@ public static class SzRules
                 ? null:"Нет права на изменение этой позиции.",
             validate:x=>x.Item<=0 || x.Amount<=0 || decimal.Round(x.Amount,2)!=x.Amount ||
                 key=="budget" && x.Tax!=null || x.Tax<0 || x.Tax>x.Amount ? "Проверьте реквизиты строки." : null,
-            review:new(key=="vat"?"НДС":"Бюджет",x=>$"{x.Item} — {x.Amount:N2}"));
+            review:new(key=="vat"?"НДС":"Бюджет",x=>$"{x.Item} — {x.Amount:N2}")){SparseOrder=true};
     }
 
     /// <summary>Фиксированные варианты из справочника полей. Дополнения 19 и 31 принадлежат только форме налогов.</summary>
@@ -254,6 +254,30 @@ public static class SzRules
         return (year<=2014 || tax.Okato!="",year>=2014 || tax.Oktmo!="");
     }
 
+    /// <summary>Признаки архивного платежа с отдельной защищённой группой реквизитов.</summary>
+    public static bool StoredSingle(TaxPayment payment)=>payment is
+        {TaxKind:100,Recipient:>0,Account:>0,Okato:"",Oktmo:""} &&
+        !string.IsNullOrWhiteSpace(payment.Kbk) && !string.IsNullOrWhiteSpace(payment.Purpose);
+
+    internal static IEnumerable<DocumentIssue> TaxChanges(DocumentSnapshot<TaxPayment> source,
+        DocumentContent<TaxPayment> input,SinglePayment? single)
+    {
+        if(source.Id==0)yield break; // У новой ЭФ применяется обычная проверка ниже.
+        var old=source.Content.Body;
+        var tax=input.Body;
+        if(source.HasForm && StoredSingle(old))
+        {
+            if(tax.TaxKind!=old.TaxKind || old.Account!=tax.Account || old.Recipient!=tax.Recipient || old.Kbk!=tax.Kbk ||
+                old.Purpose!=tax.Purpose || old.Okato!=tax.Okato || old.Oktmo!=tax.Oktmo)
+                yield return new("TaxKind","Реквизиты сохранённого платежа нельзя заменить через изменение других полей.");
+        }
+        else if(InvalidSingle(tax,single))
+            yield return new("TaxKind","Реквизиты ЕНП не подтверждены. Проверьте конфигурацию и получателя.");
+    }
+
+    private static bool InvalidSingle(TaxPayment stp,SinglePayment? single)=>stp.TaxKind==100 &&
+        (stp.Okato=="" && stp.Oktmo=="" || single?.RecipientId==stp.Recipient) && single?.Matches(stp)!=true;
+
     /// <summary>Пересчёт итогов и отказ при недостоверном вводе.</summary>
     public static IEnumerable<DocumentIssue> Check<T>(DocumentContent<T> input) where T:Memo => Check(input,null);
 
@@ -292,7 +316,7 @@ public static class SzRules
             if(!Options("tax-kind").Any(x=>x.Id==payment.TaxKind))yield return new("TaxKind","Укажите вид налога.");
             if(string.IsNullOrWhiteSpace(payment.Kbk))yield return new("Kbk","Укажите КБК.");
         }
-        if (tax is TaxPayment {TaxKind:100} stp && (stp.Okato=="" && stp.Oktmo=="" || single?.RecipientId==stp.Recipient) && single?.Matches(stp)!=true)
+        if (tax is TaxPayment stp && input.Links.DocumentId==0 && InvalidSingle(stp,single))
             yield return new("TaxKind","Реквизиты ЕНП не подтверждены. Проверьте конфигурацию и получателя.");
         if (tax.Oktmo!="" && !Regex.IsMatch(tax.Oktmo,@"\A[0-9]{8}([0-9]{3})?\z"))
             yield return new("Oktmo","ОКТМО должен содержать 8 или 11 цифр.");

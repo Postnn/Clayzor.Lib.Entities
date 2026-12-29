@@ -124,7 +124,7 @@ public sealed record DocumentWrite<T> where T:class
             Links=current.Content.Links.RestoreInput(Input.Links.SaveInput())
         };
         if (!binding.Write(Input.Body,current.Values).Same(Values) || binding.Missing(checkedInput).Any() ||
-            checkedInput.Links.Validate().Any(x=>x.Blocks) || definition.Check?.Invoke(checkedInput).Any(x=>x.Blocks)==true)
+            checkedInput.Links.Validate().Any(x=>x.Blocks) || definition.ValidateContent(current,checkedInput).Any(x=>x.Blocks))
             throw new DocumentRuleException("Не подтверждены реквизиты или позиции.");
         if (current.Id>0 && !current.HasForm && !current.Rights.Description &&
             Input.Header.Description!=current.Content.Header.Description)
@@ -170,7 +170,7 @@ public sealed record SignatureWrite<T> where T:class
             if (definition.Bind(current).Missing(content).Any() ||
                 content.Links.Validate().Any(x=>x.Blocks) ||
                 content.Sections.Items.Any(section=>section.Validate().Any(x=>x.Blocks)) ||
-                definition.Check?.Invoke(content).Any(x=>x.Blocks)==true)
+                definition.ValidateContent(current,content).Any(x=>x.Blocks))
                 throw new DocumentRuleException("Перед подписанием проверьте реквизиты и позиции документа.");
         }
         if (RemoveId is int id)

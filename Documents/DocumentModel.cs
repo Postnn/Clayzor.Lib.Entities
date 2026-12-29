@@ -139,6 +139,15 @@ public sealed partial class DocumentDefinition<T>(DocumentMap<T> map) where T:cl
     // Дополнительная проверка перечитанной ЭФ при добавлении подписи, отдельно от видимости команды.
     internal bool VerifyContentOnSign { get; init; }
 
+    // Группа полей может быть неизменяемой только у ранее сохранённой ЭФ.
+    // Доверенный исходный снимок берётся из сессии и повторного чтения внутри транзакции.
+    internal Func<DocumentSnapshot<T>,DocumentContent<T>,IEnumerable<DocumentIssue>>? CheckChanges { get; init; }
+    internal IEnumerable<DocumentIssue> ValidateContent(DocumentSnapshot<T> source,DocumentContent<T> input)
+    {
+        if(Check!=null)foreach(var issue in Check(input))yield return issue;
+        if(CheckChanges!=null)foreach(var issue in CheckChanges(source,input))yield return issue;
+    }
+
     // По умолчанию разрешено только точное совпадение типа основания.
     internal string BasisCheck { get; init; } = SQLQueries.DocumentCheckBasis;
 

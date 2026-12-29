@@ -164,7 +164,7 @@ public sealed partial class DocumentSession<T> where T:class
             result.Add(new("description","Допускается не более 500 символов."));
         result.AddRange(input.Links.Validate());
         result.AddRange(input.Sections.Items.SelectMany(x=>x.Validate()));
-        if (_definition.Check!=null) result.AddRange(_definition.Check(input));
+        result.AddRange(_definition.ValidateContent(Source,input));
         if (_related!=null) result.AddRange(await _related.CheckAsync(Source,input,ct));
         if (revision==Revision && !ct.IsCancellationRequested)
             Issues=notificationsOnly ? [..result.Where(x=>!x.Blocks)] : [..result];

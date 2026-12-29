@@ -162,6 +162,8 @@ public static class Settlement
         var balance=amount;
         foreach(var x in transfers.Where(x=>x.Manager==2).DistinctBy(x=>x.Id))
         {
+            if(x.Other<=0 || x.Bank<=0)
+                throw new DocumentRuleException("Не подтверждены стороны завершённой операции.");
             if(x.Other!=recipient && x.Bank!=recipient)continue;
             if(x.Amount==null || x.Fraction is not >0)throw new DocumentRuleException("Не подтверждена сумма или курс операции.");
             balance+=(x.Other==recipient?-1:1)*x.Amount.Value/x.Fraction.Value;

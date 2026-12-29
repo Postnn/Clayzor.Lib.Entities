@@ -129,6 +129,7 @@ public static class SzDefinitions
             Sections=[],
             Bases=[],
             Check=input=>SzRules.Check(input,single),
+            CheckChanges=(source,input)=>SzRules.TaxChanges(source,input,single),
             VerifyContentOnSign=true,
             VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
         };

@@ -58,8 +58,11 @@ public static class SQLQueries
     internal const string SzLinked = """
         SELECT d.КодДокумента Id,d.КодТипаДокумента Kind, d.НомерДокумента Title,d.ДатаДокумента Stamp,v.Money1 Amount,
            v.КодЛица1 Bank,v.КодЛица2 Other,
-           CASE WHEN @Currency=183 THEN 1 WHEN @Kind=2066 THEN Справочники.dbo.fn_MoneyConverter(@Currency,183,1,v.Дата2,4)
-                ELSE v.Decimal1 END Fraction,
+           CASE WHEN @Currency=183 OR @Conversion IS NULL AND @Other=2295 THEN 1
+                WHEN @Kind=2066 AND @Conversion=2 THEN @FixedRate
+                WHEN @Kind=2066 AND @Conversion IN (0,1) AND v.Дата2 IS NOT NULL THEN
+                    Справочники.dbo.fn_MoneyConverter(@Currency,183,1,DATEADD(day,-@Conversion,v.Дата2),4)
+                WHEN @Kind<>2066 THEN v.Decimal1 END Fraction,
            ISNULL((SELECT MAX(CONVERT(int,s.ТипПодписи))+1 FROM dbo.ПодписиДокументов s
               WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL AND s.КодПодписиДокумента>0),0) Manager
         FROM dbo.vwДокументы d JOIN dbo.ТипыДокументов t ON d.КодТипаДокумента=t.КодТипаДокумента
@@ -216,7 +219,7 @@ public static class SQLQueries
         FROM dbo.vwДокументы a
         JOIN dbo.vwСвязиДокументов x ON x.КодДокументаОснования=a.КодДокумента
         JOIN dbo.vwДокументы d ON d.КодДокумента=x.КодДокументаВытекающего
-        WHERE a.КодДокумента=@Manager AND d.КодТипаДокумента=2166
+        WHERE a.КодДокумента=@Manager AND d.КодТипаДокумента=2166 AND (@Id IS NULL OR d.КодДокумента=@Id)
         ORDER BY d.КодДокумента
         """;
 

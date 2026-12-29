@@ -79,6 +79,18 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     private readonly Func<T,string>? _unique;
     private readonly Func<T,string?>? _validate;
     private readonly bool _ordered;
+    // Отдельные адаптеры хранят разреженные номера. Их не надо уплотнять после обычного удаления.
+    internal bool SparseOrder {get;init;}
+    internal bool Reordered
+    {
+        get
+        {
+            if(!SparseOrder || !_ordered)return false;
+            var saved=Rows.Where(x=>x.Id!=null).Select(x=>x.LocalId).ToHashSet();
+            return !_original.Where(x=>saved.Contains(x.LocalId)).Select(x=>x.LocalId)
+                .SequenceEqual(Rows.Take(saved.Count).Select(x=>x.LocalId));
+        }
+    }
     private readonly object _origin=new();
     private readonly Func<RowChange<T>,string?>? _checkChange;
     private readonly ImmutableArray<string> _columns;
@@ -141,6 +153,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
         _unique=source._unique;
         _validate=source._validate;
         _ordered=source._ordered;
+        SparseOrder=source.SparseOrder;
         _checkChange=source._checkChange;
         _columns=source._columns;
         _review=source._review;
@@ -223,7 +236,8 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     public DocumentSection<T> Copy(Func<T,T> copy)
     {
         if (State!=SectionState.Complete) throw new DocumentRuleException("Состав не загружен.");
-        var result=new DocumentSection<T>(Key,0,State,[],_same,_unique,_validate,_ordered,_checkChange,_columns);
+        var result=new DocumentSection<T>(Key,0,State,[],_same,_unique,_validate,_ordered,_checkChange,_columns)
+            {SparseOrder=SparseOrder};
         return Rows.Aggregate(result,(current,row)=>current.Add(copy(row.Data)));
     }
 
@@ -234,12 +248,13 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
         var before=_original.Select((x,i)=>(x,i)).ToDictionary(x=>x.x.LocalId);
         var ids=Rows.Select(x=>x.LocalId).ToHashSet();
         var changes=ImmutableArray.CreateBuilder<RowChange<T>>();
+        var renumber=Reordered;
         foreach (var old in _original.Where(x=>!ids.Contains(x.LocalId))) changes.Add(new(old,null,null));
         for (var i=0;i<Rows.Length;i++)
         {
             var row=Rows[i];
             if (!before.TryGetValue(row.LocalId,out var old)) changes.Add(new(null,row,_ordered?i:null));
-            else if (!_same(row.Data,old.x.Data) || _ordered && old.i!=i)
+            else if (!_same(row.Data,old.x.Data) || renumber || !SparseOrder && _ordered && old.i!=i)
                 changes.Add(new(old.x,row,_ordered?i:null));
         }
         return changes.ToImmutable();
@@ -299,7 +314,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
             var draft=JsonSerializer.Deserialize<Draft>(input)??throw new DocumentConflictException();
             if (draft.Owner!=DocumentId || draft.Key!=Key || draft.Source==null) throw new DocumentConflictException();
             local=new DocumentSection<T>(Key,DocumentId,State,draft.Source,_same,_unique,_validate,
-                _ordered,_checkChange,_columns,_review).Restore(draft);
+                _ordered,_checkChange,_columns,_review){SparseOrder=SparseOrder}.Restore(draft);
         }
         string Address(DocumentRow<T> row) => row.Id is int id ? $"строка {id}" : $"новая строка {local.Index(row.LocalId)+1}";
         foreach(var change in local.Plan())
@@ -358,7 +373,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
             if (saved.Id<=0 || row.Id!=null && row.Id!=saved.Id)
                 throw new DocumentRuleException("Не подтверждён ключ позиции.");
             return row with { DocumentId=documentId, Id=saved.Id, Version=saved.Version };
-        }),_same,_unique,_validate,_ordered,_checkChange,_columns,_review);
+        }),_same,_unique,_validate,_ordered,_checkChange,_columns,_review){SparseOrder=SparseOrder};
     }
 }
 
