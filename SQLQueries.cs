@@ -8,6 +8,231 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    internal const string SzRequests = """
+        SELECT TOP (60) КодЗаявки Id, 'Заявка № '+CONVERT(varchar(20),КодЗаявки)+' от '+CONVERT(varchar(10),ДатаЗаявки,104) Title
+        FROM dbo.Заявки WHERE КодОтветственногоСотрудника=@Actor
+          AND (@Id IS NULL OR КодЗаявки=@Id) AND (@Id IS NOT NULL OR CONVERT(varchar(20),КодЗаявки) LIKE @Search)
+        ORDER BY ДатаЗаявки DESC,КодЗаявки DESC
+        """;
+
+    internal const string SzBreakdown = """
+        SELECT rows.Item Id,SUM(rows.Gross) Amount,SUM(rows.Tax) Fraction
+        FROM dbo.vwДокументы d JOIN (
+            SELECT КодДокумента,КодСтавкиНДС Item,Всего Gross,СуммаНДС Tax
+            FROM dbo.vwПозицииСчетовНаПредоплату WHERE КодДокумента=@Manager AND @Kind=2283
+            UNION ALL
+            SELECT КодДокумента,КодСтавкиНДС,Всего,Всего-СуммаБезНДС
+            FROM dbo.vwОказанныеУслуги WHERE КодДокумента=@Manager AND @Kind IN (2078,2145)
+            UNION ALL
+            SELECT КодДокумента,КодСтавкиНДС,Всего,Всего-СуммаБезНДС
+            FROM dbo.vwДвиженияНаСкладах WHERE КодДокумента=@Manager AND @Kind IN (2078,2145)
+            UNION ALL
+            SELECT КодДокумента,@Other,СуммаБезНДС,0
+            FROM dbo.vwПозицииПретензий WHERE КодДокумента=@Manager AND @Kind=2176
+        ) rows ON d.КодДокумента=rows.КодДокумента
+        WHERE d.КодТипаДокумента=@Kind GROUP BY rows.Item ORDER BY rows.Item
+        """;
+
+    internal const string SzWorking = """
+        SELECT dbo.fn_РабочиеДни(@Date,DATEADD(day,1,@Date),188) Id
+        """;
+
+    internal const string SzRoute = """
+        SELECT DISTINCT t.КодТипаДокумента Kind,t.URL Title,l.КодПоляДокумента Id,l.ТипСвязи Manager
+        FROM dbo.СвязиТиповДокументов l JOIN dbo.ТипыДокументов t ON t.КодТипаДокумента=l.КодТипаДокументаВытекающего
+        JOIN dbo.vwДокументы d ON d.КодТипаДокумента=l.КодТипаДокументаОснования
+        WHERE d.КодДокумента=@Manager AND d.КодТипаДокумента=@Other AND l.ВыводитьСписокВОсновании=1
+          AND l.ТипСвязи IN (11,12,21,22) AND t.НаличиеФормы>=1 AND t.КодТипаДокумента=@Kind
+        """;
+
+    internal const string SzLinked = """
+        SELECT d.КодДокумента Id,d.КодТипаДокумента Kind, d.НомерДокумента Title,d.ДатаДокумента Stamp,v.Money1 Amount,
+           v.КодЛица1 Bank,v.КодЛица2 Other,
+           CASE WHEN @Currency=183 THEN 1 WHEN @Kind=2066 THEN Справочники.dbo.fn_MoneyConverter(@Currency,183,1,v.Дата2,4)
+                ELSE v.Decimal1 END Fraction,
+           ISNULL((SELECT MAX(CONVERT(int,s.ТипПодписи))+1 FROM dbo.ПодписиДокументов s
+              WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL AND s.КодПодписиДокумента>0),0) Manager
+        FROM dbo.vwДокументы d JOIN dbo.ТипыДокументов t ON d.КодТипаДокумента=t.КодТипаДокумента
+        JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=@Kind AND t.L>=root.L AND t.R<=root.R
+        LEFT JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
+        WHERE EXISTS(SELECT 1 FROM dbo.vwСвязиДокументов x JOIN dbo.vwДокументы b ON b.КодДокумента=x.КодДокументаОснования
+            WHERE x.КодДокументаВытекающего=d.КодДокумента AND b.КодДокумента=@Manager AND b.КодТипаДокумента=@Other)
+        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    internal const string SzCandidates = """
+        SELECT TOP (60) d.КодДокумента Id,d.НомерДокумента+' '+d.НазваниеДокумента Title,d.КодТипаДокумента Kind
+        FROM dbo.vwДокументы d WHERE d.КодТипаДокумента=@Kind AND d.ДатаДокумента>=@Date
+          AND (@Id IS NULL OR d.КодДокумента=@Id) AND (@Id IS NOT NULL OR d.НомерДокумента LIKE @Search)
+          AND EXISTS (SELECT 1 FROM dbo.vwДокументы b WHERE b.КодДокумента=@Manager AND b.КодТипаДокумента=@Other)
+          AND NOT EXISTS(SELECT 1 FROM dbo.ПодписиДокументов s WHERE s.КодДокумента=d.КодДокумента AND s.КодПодписиДокумента>0)
+          AND NOT EXISTS(SELECT 1 FROM dbo.vwСвязиДокументов x
+             WHERE x.КодДокументаОснования=@Manager AND x.КодДокументаВытекающего=d.КодДокумента
+                OR x.КодДокументаОснования=d.КодДокумента AND x.КодДокументаВытекающего=@Manager)
+        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    internal const string SzMaterials = """
+        SELECT DISTINCT p.КодПозицииЗаявокМТР Id,p.КодДокумента Manager,
+           p.Наименование+' · '+ISNULL(p.ТехническиеХарактеристики,'')+' · '+ISNULL(p.ЦельПриобретения,'') Title,
+           p.Количество Amount
+        FROM dbo.vwПозицииЗаявокМТР p JOIN dbo.vwДокументы d ON d.КодДокумента=p.КодДокумента
+        JOIN dbo.vwСвязиДокументов r ON r.КодДокументаОснования=p.КодДокумента
+        JOIN dbo.vwДокументы bill ON bill.КодДокумента=r.КодДокументаВытекающего
+        JOIN dbo.vwСвязиДокументов b ON b.КодДокументаОснования=bill.КодДокумента
+        JOIN dbo.vwДокументы sz ON sz.КодДокумента=b.КодДокументаВытекающего
+        WHERE sz.КодДокумента=@Manager AND sz.КодТипаДокумента=2294 AND
+          (NOT EXISTS(SELECT 1 FROM dbo.vwПозицииЗаявокМТРСвязи s WHERE s.КодПозицииЗаявокМТР=p.КодПозицииЗаявокМТР)
+           OR EXISTS(SELECT 1 FROM dbo.vwПозицииЗаявокМТРСвязи s WHERE s.КодПозицииЗаявокМТР=p.КодПозицииЗаявокМТР
+                    AND s.КодДокументаОснованияОплаты=bill.КодДокумента))
+        ORDER BY p.КодДокумента,p.КодПозицииЗаявокМТР
+        """;
+
+    internal const string SzRate = """
+        SELECT @Currency Id,dbo.fn_MoneyConverter(@Currency,183,1,@Date,4) Fraction
+        """;
+
+    internal const string SzNewAccount = """
+        SELECT COUNT(*) FROM dbo.vwЛица p JOIN dbo.ПунктыМенюЛиц m ON m.ТипЛица=p.ТипЛица
+        WHERE p.КодЛица=@Recipient AND m.КодПунктаМенюЛиц IN (19,20)
+          AND CASE WHEN p.Проверено=1 THEN m.MinДоступ_Проверено ELSE m.MinДоступ_НеПроверено END
+              <=dbo.fn_Лица_УровеньДоступа(p.КодЛица)
+        """;
+
+    internal const string SzBanks = """
+        SELECT DISTINCT TOP (100) b.КодЛица Id,b.Кличка Title,b.КодТерритории Country
+        FROM dbo.vwЛица b JOIN dbo.vwСклады s ON s.КодХранителя=b.КодЛица
+        WHERE s.КодРаспорядителя=@Manager AND s.КодРесурса=@Currency AND s.КодТипаСклада<11
+          AND (@Id IS NULL OR b.КодЛица=@Id) AND (@Id IS NOT NULL OR b.Кличка LIKE @Search OR b.БИК LIKE @Search OR b.КорСчет LIKE @Search)
+          AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
+          AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
+          AND (NULLIF(NULLIF(s.Склад,''),'-') IS NOT NULL OR NULLIF(NULLIF(s.IBAN,''),'-') IS NOT NULL)
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(@Manager)>0
+        ORDER BY b.Кличка,b.КодЛица
+        """;
+
+    internal const string SzPeople = """
+        SELECT TOP (60) p.КодЛица Id, p.Кличка + ISNULL(' · ' + NULLIF(ИНН,''),'') + ISNULL(' / '+NULLIF(card.КПП,''),'') Title,
+            КодТерритории Country, Проверено Verified,КодБизнесПроекта Manager,
+            card.КраткоеНазваниеЛат Latin,card.АдресЮридическийЛат Address
+        FROM dbo.vwЛица p
+        OUTER APPLY (SELECT TOP 1 КПП,КраткоеНазваниеЛат,АдресЮридическийЛат FROM dbo.vwКарточкиЮрЛиц y
+             WHERE y.КодЛица=p.КодЛица AND y.От<=@Date AND (y.До IS NULL OR @Date<y.До)
+             ORDER BY y.От DESC,y.КодКарточкиЮрЛица DESC) card
+        WHERE (@Id IS NULL OR КодЛица=@Id) AND (@Id IS NOT NULL OR Кличка LIKE @Search OR ИНН LIKE @Search)
+          AND (ДатаРождения IS NULL OR ДатаРождения<=@Date) AND (ДатаКонца IS NULL OR ДатаКонца>@Date)
+          AND dbo.fn_Лица_УровеньДоступа(КодЛица)>0
+          AND (@Payer=0 OR КодБизнесПроекта>0) AND (@Government=0 OR ГосОрганизация=1)
+        ORDER BY Кличка,КодЛица
+        """;
+
+    internal const string SzAccounts = """
+        SELECT TOP (100) s.КодСклада Id, b.Кличка+' · '+COALESCE(NULLIF(s.IBAN,''),s.Склад,'')+
+           ISNULL(' · '+NULLIF(s.Филиал,''),'') + ISNULL(' · '+NULLIF(b.БИК,''),'') + ISNULL(' · '+NULLIF(b.КорСчет,''),'') + ISNULL(' · '+NULLIF(b.SWIFT,''),'') Title,
+           s.КодХранителя Bank, s.КодРаспорядителя Manager, s.КодРесурса Currency, b.КодТерритории Country
+        FROM dbo.vwСклады s JOIN dbo.vwЛица b ON s.КодХранителя=b.КодЛица
+        WHERE s.КодРаспорядителя=@Manager AND s.КодРесурса=@Currency AND (@Id IS NULL OR s.КодСклада=@Id)
+          AND (@Other IS NULL OR s.КодХранителя=@Other)
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(@Manager)>0
+          AND s.КодТипаСклада<11 AND (@Kind IS NULL OR s.КодТипаСклада=@Kind)
+          AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
+          AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
+          AND (NULLIF(NULLIF(s.Склад,''),'-') IS NOT NULL OR NULLIF(NULLIF(s.IBAN,''),'-') IS NOT NULL)
+          AND (@Id IS NOT NULL OR b.Кличка LIKE @Search OR b.БИК LIKE @Search OR b.КорСчет LIKE @Search OR b.SWIFT LIKE @Search
+               OR s.Склад LIKE @Search OR s.IBAN LIKE @Search)
+        ORDER BY b.Кличка,s.Склад,s.КодСклада
+        """;
+
+    internal const string SzCurrencies = """
+        SELECT КодВалюты Id, КодКлассификатораБукв Title FROM dbo.Валюты
+        WHERE (@Id IS NULL OR КодВалюты=@Id) ORDER BY КодКлассификатораБукв
+        """;
+
+    internal const string SzVat = """
+        SELECT КодСтавкиНДС Id, СтавкаНДС Title, Величина Fraction FROM dbo.СтавкиНДС
+        WHERE (@Id IS NULL OR КодСтавкиНДС=@Id)
+          AND (ДействуетС IS NULL OR ДействуетС<=@Date) AND (ДействуетДо IS NULL OR @Date<ДействуетДо)
+          AND (ISNULL(КодТерритории,0)=0 OR КодТерритории IN
+              (SELECT КодТерритории FROM dbo.vwЛица WHERE КодЛица IN (@Manager,@Other)))
+        ORDER BY Приоритет,КодСтавкиНДС
+        """;
+
+    internal const string SzBudget = """
+        SELECT TOP (100) item.КодСтатьиБюджета Id,item.СтатьяБюджета Title
+        FROM dbo.vwСтатьиБюджета item JOIN dbo.vwСтатьиБюджета root ON root.L<=item.L AND root.R>=item.R
+        JOIN dbo.vwДокументыДанные d ON d.КодСтатьиБюджета=root.КодСтатьиБюджета
+        WHERE d.КодДокумента=@Manager AND (@Id IS NULL OR item.КодСтатьиБюджета=@Id)
+          AND (@Id IS NOT NULL OR item.СтатьяБюджета LIKE @Search)
+        ORDER BY item.L
+        """;
+
+    // Только для типов, явно объявивших подбор по дереву. Условие одинаково при поиске и записи.
+    private const string SzBasisJoin = """
+        JOIN dbo.ТипыДокументов leaf ON leaf.КодТипаДокумента=d.КодТипаДокумента
+        JOIN dbo.ТипыДокументов node ON node.L<=leaf.L AND node.R>=leaf.R
+        JOIN dbo.СвязиТиповДокументов l ON l.КодТипаДокументаОснования=node.КодТипаДокумента
+          AND (l.РежимПоискаОснования=0 AND leaf.КодТипаДокумента=node.КодТипаДокумента
+               OR l.РежимПоискаОснования=1)
+          AND l.ЗапретИзмененияОснования=0
+
+        """;
+
+    internal const string SzCheckBasis = "SELECT COUNT(*) FROM dbo.vwДокументы d " + SzBasisJoin + """
+        WHERE d.КодДокумента=@Basis AND d.КодТипаДокумента=@BasisType AND l.КодПоляДокумента=@Field
+          AND l.КодТипаДокументаВытекающего=@Type
+        """;
+
+    internal const string SzBasis = """
+        SELECT TOP (60) d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Number,v.Int7 Special,
+               d.НомерДокумента+' '+d.НазваниеДокумента Title,v.Money1 Amount,
+               CASE WHEN @Manager IN (63,549,175) THEN v.КодРесурса2 ELSE v.КодРесурса1 END Currency,
+               v.КодСклада1 Bank,v.Дата2 Starts,v.Дата3 Ends,
+               v.КодЛица1 Manager,v.КодЛица2 Other,p.КодТерритории Country,d.ДатаДокумента Stamp
+        FROM dbo.vwДокументы d JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
+        LEFT JOIN Справочники.dbo.vwЛица p ON p.КодЛица=v.КодЛица1
+        """ + " " + SzBasisJoin + """
+        WHERE (@Id IS NULL OR d.КодДокумента=@Id)
+          AND (@Id IS NOT NULL OR d.НомерДокумента LIKE @Search OR d.НазваниеДокумента LIKE @Search)
+          AND l.КодТипаДокументаВытекающего=@Other AND l.КодПоляДокумента=@Manager
+        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    internal const string SzPriorCommercial = """
+        SELECT TOP 1 d.КодДокумента Id,d.ДатаДокумента Stamp
+        FROM dbo.vwДокументы d JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
+        JOIN dbo.vwДокументыДанные c ON c.КодДокумента=@Manager
+        WHERE d.КодТипаДокумента=@Other AND d.КодДокумента<>@Id
+          AND v.КодЛица3=c.КодЛица2 AND v.КодЛица4=c.КодЛица1
+          AND EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов x WHERE x.КодДокументаВытекающего=d.КодДокумента
+             AND x.КодДокументаОснования=c.КодДокумента AND x.КодПоляДокумента=@Kind)
+        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    internal const string SzPrevious = """
+        SELECT TOP 1 d.КодДокумента FROM dbo.vwДокументы d JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
+        WHERE d.КодТипаДокумента=2329 AND v.КодЛица1=@Payer AND d.КодДокумента<>@Id AND v.Дата2<=@Date
+        ORDER BY v.Дата2 DESC,d.КодДокумента DESC
+        """;
+
+    // Имена принадлежат только двум проверенным адаптерам. Входные значения передаются параметрами.
+    internal static string SzRows(bool vat,string operation)
+    {
+        var table=vat?"dbo.vwПозицииСлужебокНаОплату":"dbo.vwПозицииСлужебокПоБюджету";
+        var pk=vat?"КодПозицииСлужебокНаОплату":"КодПозицииСлужебокПоБюджету";
+        var item=vat?"КодСтавкиНДС":"КодСтатьиБюджета";
+        var scope=$"КодДокумента=@Owner AND {pk}=@Id AND Изменено=@Stamp";
+        var tax=vat?"СуммаНДС":"CAST(NULL AS money)";
+        return operation switch
+        {
+            "read"=>$"SELECT {pk} Id, Изменено Stamp, {item} Item, Сумма Amount, {tax} Tax FROM {table} WHERE КодДокумента=@Owner ORDER BY Порядок,{pk}",
+            "delete"=>$"DELETE FROM {table} WHERE {scope}; SELECT @@ROWCOUNT;",
+            "update"=>$"UPDATE {table} SET {item}=@Item,Сумма=@Amount,Порядок=COALESCE(@Position,Порядок){(vat?",СуммаНДС=@Tax":"")} WHERE {scope}; SELECT @@ROWCOUNT;",
+            "last"=>$"SELECT ISNULL(MAX(Порядок),0) FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE КодДокумента=@Owner",
+            "insert"=>$"DECLARE @keys TABLE (Id int); INSERT INTO {table} (КодДокумента,{item},Сумма,Порядок{(vat?",СуммаНДС":"")}) OUTPUT inserted.{pk} INTO @keys VALUES (@Owner,@Item,@Amount,@Position{(vat?",@Tax":"")}); SELECT Id FROM @keys;",
+            _=>throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+    }
+
     /// <summary>Возможные результаты создания исследования. Совпадение имени само по себе не доказывает авторство.</summary>
     internal const string MedicalInsertCandidates = """
         SELECT КодМедицинскогоАнализа FROM dbo.МедицинскиеАнализы

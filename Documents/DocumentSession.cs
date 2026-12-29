@@ -75,19 +75,25 @@ public sealed partial class DocumentSession<T> where T:class
         _revision++;
     }
     /// <summary>Контракт последствий удаления должен быть доказан на снимке хранилищем.</summary>
-    public bool CanDelete => !Blocked && !Modified && _descriptionEdit==null && Source.HasForm &&
+    public bool CanDelete => !ViewOnly && !Blocked && !Modified && _descriptionEdit==null && Source.HasForm &&
         Source.Rights.Delete && _related?.PreventDeletion!=true && !Source.Signs.Signed && Source.Archive.ImagesComplete &&
         !string.IsNullOrWhiteSpace(Source.Archive.VerifiedDeletionEffect);
     /// <summary>Форма удалена штатной командой.</summary>
     public bool Deleted { get; private set; }
     /// <summary>Доступность ввода полей. Допуск повторно проверяется исполнителем.</summary>
-    public bool Editable => !Blocked && Source.Editable && _descriptionEdit==null;
+    public bool Editable => !ViewOnly && !Blocked && Source.Editable && _descriptionEdit==null;
+    /// <summary>Запрет изменения данных для этого открытия. Не подменяет версию прав сотрудника.</summary>
+    public bool ViewOnly { get; init; }
+    /// <summary>Запрет операций над подписями для этого открытия.</summary>
+    public bool SuppressSignatures { get; init; }
     /// <summary>Отдельные проверки полей и уведомления бизнес-правил.</summary>
     public ImmutableArray<DocumentIssue> Issues { get; private set; } = [];
 
     /// <summary>Одинаковая политика типа при построении команды, согласии и исполнении.</summary>
     public SignatureDecision Signature(SignatureKind kind,int? employeeFor=null,int? removeId=null)
     {
+        if (SuppressSignatures || ViewOnly && !Source.HasForm)
+            return SignatureDecision.Denied("В этом режиме подпись недоступна.");
         var decision=_definition.Decide(Source,Input,kind,employeeFor,removeId);
         if (decision.Allowed && removeId.HasValue && kind==SignatureKind.Final && !_store.CanVerifyFinancialEffects)
             return SignatureDecision.Denied("Невозможно подтвердить полноту сведений о финансовых последствиях.");
@@ -129,7 +135,7 @@ public sealed partial class DocumentSession<T> where T:class
     /// <summary>Разрешённый независимый редактор. Null отменяет ввод.</summary>
     public void EditDescription(string? text)
     {
-        if (Blocked || Source.Editable || !Source.HasForm || !Source.Rights.Description)
+        if (ViewOnly || Blocked || Source.Editable || !Source.HasForm || !Source.Rights.Description)
             throw new DocumentRuleException("Нет права изменять описание.");
         if (text==_descriptionEdit) return;
         _descriptionEdit=text;
@@ -213,6 +219,8 @@ public sealed partial class DocumentSession<T> where T:class
         try
         {
             if (!Enum.IsDefined(intent)) throw new DocumentRuleException("Неизвестная команда.");
+            if (ViewOnly && (!(signing || intent==DocumentIntent.Revoke) || Modified || !Source.HasForm))
+                throw new DocumentRuleException("Документ открыт для просмотра.");
             var original=Source;
             var input=Input;
             var id=original.Id;

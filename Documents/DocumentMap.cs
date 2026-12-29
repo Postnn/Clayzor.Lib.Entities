@@ -81,9 +81,13 @@ public sealed class DocumentField<T> where T : class
     public static DocumentField<T> Computed(int id,int kind,Func<DocumentContent<T>,bool> hasValue) =>
         new(id,"",kind,FieldPurpose.Computed,false,null,-1,null,null,null) { HasValue=hasValue };
 
+    // Владелец секции хранится в ключе документа, вне скалярного вектора.
+    internal bool UsesOwner(DocumentFieldInfo info) => Purpose==FieldPurpose.Section &&
+        SectionKey!=null && info.Id==Id && info.Column=="КодДокумента";
+
     internal void Check(DocumentFieldInfo info)
     {
-        if (info.Column!=(_slot?.Name??"") || info.Kind!=_kind || info.Multiple!=_multiple ||
+        if (!UsesOwner(info) && info.Column!=(_slot?.Name??"") || info.Kind!=_kind || info.Multiple!=_multiple ||
             info.Scale!=_scale || info.Calculated!=(Purpose==FieldPurpose.Computed) ||
             _required.HasValue && info.Required!=_required ||
             info.Size.HasValue && info.Size!=_slot?.Size)
@@ -123,7 +127,7 @@ public sealed class DocumentMap<T>(int type, Func<T> initial, params DocumentFie
         foreach (var row in input)
         {
             if (row.Id<=0 || row.DocumentType!=Type || !index.TryAdd(row.Id,row) ||
-                row.Column.Length!=0 && (!columns.Add(row.Column) || !DocumentValues.Layout.ContainsKey(row.Column)))
+                row.Column.Length!=0 && !_fields.Any(f=>f.UsesOwner(row)) && (!columns.Add(row.Column) || !DocumentValues.Layout.ContainsKey(row.Column)))
                 throw new DocumentRuleException("Неверный тип, код или повторное использование колонки.");
         }
         foreach (var field in _fields)

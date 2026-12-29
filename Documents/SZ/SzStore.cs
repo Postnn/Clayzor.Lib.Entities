@@ -1,0 +1,250 @@
+using System.Data.Common;
+using Clayzor.Lib.DALC;
+using Dapper;
+
+namespace Clayzor.Lib.Entities.Documents.SZ;
+
+/// <summary>Проверенный вариант выбора. Связанные значения повторно читаются при приёме.</summary>
+public sealed class Choice
+{
+    /// <summary>Ключ справочника.</summary>
+    public int Id {get;init;}
+    /// <summary>Подпись для выбора.</summary>
+    public string Title {get;init;}="";
+    /// <summary>Название на латинице из действующей карточки.</summary>
+    public string? Latin {get;init;}
+    /// <summary>Адрес на латинице.</summary>
+    public string? Address {get;init;}
+    /// <summary>Территория лица или банка.</summary>
+    public int Country {get;init;}
+    /// <summary>Подтверждённое лицо.</summary>
+    public bool Verified {get;init;}
+    /// <summary>Хранитель.</summary>
+    public int Bank {get;init;}
+    /// <summary>Распорядитель или исполнитель.</summary>
+    public int Manager {get;init;}
+    /// <summary>Вторая сторона.</summary>
+    public int Other {get;init;}
+    /// <summary>Ресурс.</summary>
+    public int Currency {get;init;}
+    /// <summary>Номер основания без служебного ключа.</summary>
+    public string Number {get;init;}="";
+    /// <summary>Особый режим номера контракта.</summary>
+    public int? Special {get;init;}
+    /// <summary>Тип основания.</summary>
+    public int Kind {get;init;}
+    /// <summary>Ставка в долях.</summary>
+    public decimal? Fraction {get;init;}
+    /// <summary>Сумма по основанию.</summary>
+    public decimal? Amount {get;init;}
+    /// <summary>Начало действия договора.</summary>
+    public DateTime? Starts {get;init;}
+    /// <summary>Последний день действия договора.</summary>
+    public DateTime? Ends {get;init;}
+    /// <summary>Дата основания.</summary>
+    public DateTime? Stamp {get;init;}
+    /// <inheritdoc/>
+    public override string ToString()=>Title;
+}
+
+/// <summary>Фильтр одной версии зависимых полей.</summary>
+public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? Currency=null,int? Other=null,
+    int? Kind=null,bool Payer=false,bool Government=false)
+{
+    internal string Query => Source switch
+    {
+        "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
+        "breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
+        "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
+        "materials"=>SQLQueries.SzMaterials,"rate"=>SQLQueries.SzRate,
+        "vat"=>SQLQueries.SzVat,"budget"=>SQLQueries.SzBudget,"basis"=>SQLQueries.SzBasis,
+        _=>throw new DocumentRuleException("Неизвестный источник выбора.")
+    };
+    internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
+        Currency,Other,Kind,Payer,Government,Search="%"+search.Trim()+"%"};
+}
+
+/// <summary>Разрешение значений в контексте открытой формы.</summary>
+public interface ISzDirectory
+{
+    /// <summary>Повторный поиск ключа использует те же ограничения.</summary>
+    Task<Choice[]> Find(SzFilter filter,string search,int? id,CancellationToken ct);
+    /// <summary>Разрешена работа с заявками в этом источнике.</summary>
+    Task<bool> MayRequest(CancellationToken ct)=>Task.FromResult(false);
+    /// <summary>Разрешено создание счёта у получателя.</summary>
+    Task<bool> MayCreate(int recipient,CancellationToken ct);
+    /// <summary>Предыдущая доступная карточка взносов.</summary>
+    Task<int?> Previous(int payer,int id,DateOnly day,CancellationToken ct);
+}
+
+/// <summary>Данные текущего сотрудника без кеша между сеансами.</summary>
+public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null):ISzDirectory
+{
+    /// <inheritdoc/>
+    public async Task<Choice[]> Find(SzFilter filter,string search,int? id,CancellationToken ct)
+    {
+        if(id<=0 && !(filter.Source=="prior" && id==0) || search.Length>200) throw new DocumentRuleException("Проверьте параметры поиска.");
+        if(filter.Source=="request")
+        {
+            var employee=await sources.Actor.VerifyAsync(ct);
+            if(requests==null || !employee.HasRole(Роли.Исполнитель_заявок_службы_поддержки_пользователей))return [];
+            return [..await requests.QueryRequiredAsync<Choice>(SQLQueries.SzRequests,
+                new {Actor=employee.Id,Id=id,Search="%"+search.Trim()+"%"},ct)];
+        }
+        await sources.Actor.CurrentAsync(ct);
+        var db=filter.Source switch { "working"=>sources.Users,"breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
+        return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> MayRequest(CancellationToken ct)=>requests!=null &&
+        (await sources.Actor.VerifyAsync(ct)).HasRole(Роли.Исполнитель_заявок_службы_поддержки_пользователей);
+
+    /// <inheritdoc/>
+    public async Task<bool> MayCreate(int recipient,CancellationToken ct)
+    {
+        await sources.Actor.VerifyAsync(ct);
+        return (await sources.Persons.QueryRequiredAsync<int>(SQLQueries.SzNewAccount,new {recipient},ct)).Single()>0;
+    }
+
+    /// <inheritdoc/>
+    public async Task<int?> Previous(int payer,int id,DateOnly day,CancellationToken ct)
+    {
+        await sources.Actor.VerifyAsync(ct);
+        return (await sources.Archive.QueryRequiredAsync<int?>(SQLQueries.SzPrevious,
+            new {payer,id,Date=day.ToDateTime(TimeOnly.MinValue)},ct)).SingleOrDefault();
+    }
+}
+
+/// <summary>Фабрика рабочих адаптеров. Все операции входят в транзакцию ЭФ.</summary>
+public static class SzStore
+{
+    /// <summary>Порядок наборов берётся из определения.</summary>
+    public static IDocumentStore<T> Create<T>(DocumentSources sources,DocumentDefinition<T> definition) where T:Memo =>
+        new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new Rows(k))]);
+
+    internal static async Task VerifyAsync<T>(DbConnection db,DbTransaction tx,DocumentSnapshot<T> original,
+        DocumentContent<T> input,CancellationToken ct,ISzDirectory? access=null) where T:Memo
+    {
+        async Task<Choice> Require(SzFilter filter,int? id)
+        {
+            if (id is not >0) throw new DocumentRuleException("Не выбран обязательный реквизит.");
+            var sql=filter.Query;
+            if(filter.Source is not ("budget" or "basis")) sql=sql.Replace("dbo.","Справочники.dbo.");
+            return (await db.QueryWithSqlContextAsync<Choice>(new(sql,filter.Args(id),tx,cancellationToken:ct)))
+                .SingleOrDefault()??throw new DocumentRuleException("Реквизиты недоступны или изменились. Повторите выбор.");
+        }
+        var body=input.Body;
+        var day=body.Due??input.Header.Date;
+        await Require(new("person",day,Payer:true),body.Payer);
+        await Require(new("person",day,Government:body is Fiscal),body.Recipient);
+        await Require(new("currency",day),body.Currency);
+        var currency=body is CurrencyTransfer transfer?transfer.PaymentCurrency:183;
+        var account=await Require(new("account",day,body.Recipient,currency,Kind:currency==183?1:2),body.Account);
+        if (body is Commercial c)
+        {
+            if(c.Request!=(original.Content.Body as Commercial)?.Request &&
+               (c is not Domestic || access==null || !await access.MayRequest(ct) ||
+                c.Request!=null && (await access.Find(new("request",day),"",c.Request,ct)).Length!=1))
+                throw new DocumentRuleException("Право изменения заявки не подтверждено.");
+            if(c.PayerFor!=null) await Require(new("person",day),c.PayerFor);
+            if(c.RecipientFor!=null) await Require(new("person",day),c.RecipientFor);
+            if(SzRules.Route(account.Currency,account.Country)!=original.Type.Code)
+                throw new DocumentRuleException("Счёт не соответствует типу записки.");
+            var second=c switch {Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null};
+            if(second!=null)
+            {
+                var bank=await Require(new("account",day,account.Bank,currency),second);
+                if(c is Correspondent && bank.Country!=188) throw new DocumentRuleException("Нужен российский корреспондент.");
+            }
+        }
+        if(body is Domestic or Correspondent && body.Currency!=183)
+        {
+            var mode=body is Domestic domestic?domestic.Mode:((Correspondent)(Memo)body).Mode;
+            if(mode!=2)
+            {
+                var rate=await Require(new("rate",mode==1?day.AddDays(-1):day,Currency:body.Currency),body.Currency);
+                if(rate.Fraction is not >0)throw new DocumentRuleException("Курс не получен.");
+            }
+        }
+        if(body is Contributions fund && original.Content.Body is Contributions old && old.Distributed!=fund.Distributed)
+            throw new DocumentRuleException("Распределяемая сумма доступна только для чтения.");
+        var agreement=input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 549 or 175);
+        var contract=agreement?.BasisId;
+        if(agreement!=null && body is Commercial party)
+        {
+            var data=await Require(new("basis",day,agreement.FieldId,Other:original.Type.Code),contract);
+            SzRules.RequireAgreement(party,day,data);
+        }
+        var vatDate=await DateForVat(input,async link=>await Require(
+            new("basis",day,link.FieldId,Other:original.Type.Code),link.BasisId));
+        foreach(var section in input.Sections.Items)
+        foreach(var row in input.Sections.Get<Allocation>(section.Key).Rows)
+        {
+            if(section.Key=="budget") await Require(new("budget",day,contract),row.Data.Item);
+            else
+            {
+                var rate=await Require(new("vat",vatDate,body.Payer,Other:body.Recipient),row.Data.Item);
+                if(SzRules.Included(row.Data.Amount,rate.Fraction)!=row.Data.Tax)
+                    throw new DocumentRuleException("Изменилась ставка или сумма НДС.");
+            }
+        }
+    }
+
+    /// <summary>Единая дата ставки для поля, диалога и проверки операции.</summary>
+    public static async Task<DateOnly> DateForVat<T>(DocumentContent<T> input,Func<DocumentLink,Task<Choice>> load) where T:Memo
+    {
+        var bases=new List<Choice>();
+        foreach(var link in input.Links.Items.Where(x=>x.FieldId is 74 or 550 && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
+            bases.Add(await load(link));
+        return Settlement.VatDate(input.Header.Date,input.Body.Due??DateOnly.FromDateTime(DateTime.Today),bases);
+    }
+
+    private sealed class Rows(string key):ISqlDocumentSection
+    {
+        public string Key=>key;
+        private string View=>key=="vat"?"dbo.vwПозицииСлужебокНаОплату":"dbo.vwПозицииСлужебокПоБюджету";
+        private sealed record Stored(int Id,DateTime Stamp,int Item,decimal Amount,decimal? Tax);
+        private Task<IEnumerable<Stored>> Load(DbConnection db,DbTransaction tx,int owner,CancellationToken ct) =>
+            db.QueryWithSqlContextAsync<Stored>(new(SQLQueries.SzRows(key=="vat","read"),new {owner},tx,cancellationToken:ct));
+
+        public async Task<IDocumentSection> ReadAsync(DbConnection db,DbTransaction tx,int id,int actor,CancellationToken ct)
+        {
+            var rights=await DocumentDb.Permissions(db,tx,View,ct);
+            if(!rights.CanBrowse || actor<=0) throw new DocumentRuleException("Нет доступа к составу документа.");
+            if(id==0) return SzRules.Section(key,0,[],rights);
+            var data=await Load(db,tx,id,ct);
+            return SzRules.Section(key,id,data.Select(x=>new DocumentRow<Allocation>(Guid.NewGuid(),id,key,x.Id,
+                x.Stamp.Ticks,new(x.Item,x.Amount,x.Tax))),rights);
+        }
+
+        public async Task<IReadOnlyList<RowReceipt>> WriteAsync(DbConnection db,DbTransaction tx,int id,int actor,
+            IDocumentSection changes,CancellationToken ct)
+        {
+            if(tx.Connection!=db || id<=0 || changes is not DocumentSection<Allocation> set ||
+                set.Key!=key || set.DocumentId!=0 && set.DocumentId!=id || set.Validate().Any(x=>x.Blocks))
+                throw new DocumentConflictException();
+            var grants=await DocumentDb.Permissions(db,tx,View,ct);
+            var position=await db.ExecuteScalarWithSqlContextAsync<int>(new(SQLQueries.SzRows(key=="vat","last"),
+                new {Owner=id},tx,cancellationToken:ct));
+            var written=new Dictionary<int,Guid>();
+            var plan=set.Plan();
+            var reordered=plan.Any(x=>x.Before!=null && x.After!=null && x.Before.Data==x.After.Data);
+            foreach(var change in plan)
+            {
+                var before=change.Before;
+                var after=change.After;
+                if(actor<=0 || !(before==null ? grants.CanInsert : after==null ? grants.CanDelete : grants.CanUpdate))
+                    throw new DocumentRuleException("Нет права на изменение состава.");
+                var sql=SQLQueries.SzRows(key=="vat",before==null?"insert":after==null?"delete":"update");
+                var args=new { Owner=id, Id=before?.Id, Stamp=before==null?(DateTime?)null:new DateTime(before.Version),
+                    Position=reordered?change.Index+1:before==null?checked(++position):null, Item=after?.Data.Item,Amount=after?.Data.Amount,Tax=after?.Data.Tax };
+                var result=await db.ExecuteScalarWithSqlContextAsync<int>(new(sql,args,tx,cancellationToken:ct));
+                if(result<=0 || before!=null && result!=1) throw new DocumentConflictException();
+                if(after!=null) written.Add(before?.Id??result,after.LocalId);
+            }
+            var saved=(await Load(db,tx,id,ct)).ToDictionary(x=>x.Id);
+            return written.Select(x=>new RowReceipt(key,x.Value,x.Key,saved[x.Key].Stamp.Ticks)).ToArray();
+        }
+    }
+}

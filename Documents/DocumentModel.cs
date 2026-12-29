@@ -136,6 +136,12 @@ public sealed record DocumentSnapshot<T>(int Id,int Actor,DocumentTypeInfo Type,
 /// <summary>Деловое описание. Правила типа могут только сузить общий допуск.</summary>
 public sealed partial class DocumentDefinition<T>(DocumentMap<T> map) where T:class
 {
+    // По умолчанию разрешено только точное совпадение типа основания.
+    internal string BasisCheck { get; init; } = SQLQueries.DocumentCheckBasis;
+
+    // Дополнительные ограничения типа после проверки версии на том же подключении.
+    internal Func<System.Data.Common.DbConnection,System.Data.Common.DbTransaction,DocumentSnapshot<T>,DocumentContent<T>,CancellationToken,Task>? VerifyReferences { get; init; }
+
     /// <summary>Привязки предметных полей.</summary>
     public DocumentMap<T> Map { get; } = map;
     /// <summary>Дополнительная проверка типа, вызываемая также перед подписью.</summary>

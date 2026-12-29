@@ -83,6 +83,8 @@ public sealed partial class SqlDocumentStore<T>
         RunAsync(command.Original,ct,async (db,tx,scope,current)=>
         {
             var input=command.Verify(current,_definition);
+            if (_definition.VerifyReferences is {} verify)
+                await verify(db,tx,current,input,ct);
             if (command.Similarity is { } key &&
                 !command.Candidates.SequenceEqual(await SimilarAsync(db,tx,key,scope.Actor,ct)))
                 throw new DocumentConflictException();
@@ -102,7 +104,7 @@ public sealed partial class SqlDocumentStore<T>
             var links=input.Links;
             foreach(var removed in links.Removed)
             {
-                var visible=await db.ExecuteScalarWithSqlContextAsync<int>(new(SQLQueries.DocumentCheckBasis,
+                var visible=await db.ExecuteScalarWithSqlContextAsync<int>(new(_definition.BasisCheck,
                     new { Basis=removed.BasisId,removed.BasisType,Field=removed.FieldId,Type },tx,cancellationToken:ct));
                 if (visible!=1) throw new DocumentConflictException();
                 await db.ExecuteWithSqlContextAsync(new(SQLQueries.DocumentDeleteLink,new
@@ -112,7 +114,7 @@ public sealed partial class SqlDocumentStore<T>
             }
             foreach(var added in links.Added)
             {
-                var visible=await db.ExecuteScalarWithSqlContextAsync<int>(new(SQLQueries.DocumentCheckBasis,
+                var visible=await db.ExecuteScalarWithSqlContextAsync<int>(new(_definition.BasisCheck,
                     new { Basis=added.BasisId,added.BasisType,Field=added.FieldId,Type },tx,cancellationToken:ct));
                 if (visible!=1) throw new DocumentConflictException();
                 var args=new DynamicParameters();
@@ -218,6 +220,8 @@ public sealed partial class SqlDocumentStore<T>
             var effect=command.RemoveId!=null && command.Kind==SignatureKind.Final
                 ? await EffectAsync(db,tx,current.Id,scope.Actor,ct) : FinancialEffect.None;
             command.Verify(current,_definition,effect);
+            if (command.RemoveId==null && _definition.VerifyReferences is {} verify)
+                await verify(db,tx,current,current.Content,ct);
             if (command.RemoveId is int id)
             {
                 var fact=current.Signs.RequireRemoval(current.Id,id).Fact;
