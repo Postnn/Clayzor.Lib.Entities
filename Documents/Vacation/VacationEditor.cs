@@ -108,7 +108,7 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
             body=body with { OrganisationId=Company?.Id };
             Director=await DefaultDirectorAsync(body,date,ct);
             body=body with { DirectorId=Director?.Id };
-            _manual=source.Id>0 && content.Header.Description.Length>0;
+            _manual=source.Id>0 && (!source.Rights.Description || content.Header.Description.Length>0);
             if (source.Id==0) content=content with { Header=content.Header with { Description=Automatic(body) } };
             source=source with { Content=content with { Body=body } };
         }
@@ -133,10 +133,29 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
 
     /// <inheritdoc/>
     public string? AdditionalInput => System.Text.Json.JsonSerializer.Serialize(new DraftRows(_manual,
-        [..Roster.Unsaved.Select(x=>new DraftRow(x.LocalId,x.EmployeeId,x.DeputyId,x.First,x.Last,x.Notes,x.State))]));
+        [..Roster.Unsaved.Select(ToDraft)],Roster.Proposed is {} row ? ToDraft(row) : null,Roster.ProposedRemoval));
 
-    private sealed record DraftRow(Guid LocalId,int Employee,int Deputy,DateOnly First,DateOnly Last,string Notes,ReplacementState State);
-    private sealed record DraftRows(bool Manual,DraftRow[] Rows);
+    private static DraftRow ToDraft(VacationReplacement row) =>
+        new(row.LocalId,row.EmployeeId,row.DeputyId,row.First,row.Last,row.Notes,row.State,row.Id,row.Version);
+
+    private sealed record DraftRow(Guid LocalId,int Employee,int Deputy,DateOnly First,DateOnly Last,string Notes,
+        ReplacementState State,int? Id=null,DateTime? Version=null);
+    private sealed record DraftRows(bool Manual,DraftRow[] Rows,DraftRow? Proposed=null,bool Removing=false);
+
+    /// <inheritdoc/>
+    public IEnumerable<string> ForReview(string? input)
+    {
+        if (input==null || System.Text.Json.JsonSerializer.Deserialize<DraftRows>(input) is not {} saved) yield break;
+        static string Describe(DraftRow row) =>
+            $"сотрудник №{row.Employee}, заместитель №{row.Deputy}, с {row.First:dd.MM.yyyy} по {row.Last:dd.MM.yyyy}. {row.Notes}";
+        if (saved.Proposed is {} value)
+        {
+            var change=saved.Removing ? "Снять" : value.Id.HasValue ? "Изменить" : "Добавить";
+            var key=value.Id.HasValue ? $" №{value.Id}" : "";
+            yield return $"{change} замещение{key} — {Describe(value)}";
+        }
+        foreach(var row in saved.Rows) yield return $"Замещение — {Describe(row)}";
+    }
 
     /// <inheritdoc/>
     public async Task RestoreInputAsync(string? input,CancellationToken ct)
@@ -161,6 +180,7 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
         var rows=new List<VacationReplacement>();
         foreach (var row in saved.Rows)
         {
+            if (row.Id!=null || row.Version!=null) throw new DocumentConflictException();
             var deputy=await FindAsync(Filter(VacationLookup.Deputy),row.Deputy,ct);
             rows.Add(new(row.LocalId,null,0,row.Employee,row.Deputy,deputy?.Name??"Сотрудник недоступен",
                 row.First,row.Last,row.Notes,null,deputy==null && row.State==ReplacementState.Pending ?
@@ -459,5 +479,5 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
     }
 
     /// <inheritdoc/>
-    public Task FlushAsync(DocumentSnapshot<VacationBody> saved,CancellationToken ct) => Roster.FlushAsync(saved,ct);
+    public Task FlushAsync(DocumentSnapshot<VacationBody> saved,CancellationToken ct) => Roster.FlushAsync(Session,saved,ct);
 }

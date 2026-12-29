@@ -58,14 +58,26 @@ public interface IDocumentSection
     IDocumentSection Accept(int documentId, IReadOnlyList<RowReceipt> receipts);
 }
 
+// Применить можно только ввод, происходящий от этого снимка. Повторное чтение может дать новые
+// LocalId и новые экземпляры делегатов, поэтому в транзакции план строится заново по свежим правилам.
+internal interface ISectionSource
+{
+    bool Owns(IDocumentSection values);
+    IDocumentSection Apply(IDocumentSection values);
+    IEnumerable<(string Path,Guid Local,string Column)> Cells();
+}
+
 /// <summary>Типизированный набор позиций. Сортировка и фильтр в представлении не меняют его состав.</summary>
-public sealed class DocumentSection<T> : IDocumentSection where T : notnull
+public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T : notnull
 {
     private readonly Func<T,T,bool> _same;
     private readonly Func<T,string>? _unique;
     private readonly Func<T,string?>? _validate;
     private readonly bool _ordered;
-    private readonly ImmutableArray<DocumentRow<T>> _original;
+    private readonly object _origin=new();
+    private readonly Func<RowChange<T>,string?>? _checkChange;
+    private readonly ImmutableArray<string> _columns;
+    private ImmutableArray<DocumentRow<T>> _original { get; init; }
 
     /// <summary>Ключ набора в документе.</summary>
     public string Key { get; }
@@ -87,7 +99,8 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
 
     /// <summary>Проверяет принадлежность и ключи до показа содержимого.</summary>
     public DocumentSection(string key, int documentId, SectionState state, IEnumerable<DocumentRow<T>> rows,
-        Func<T,T,bool>? same=null, Func<T,string>? unique=null, Func<T,string?>? validate=null, bool ordered=false)
+        Func<T,T,bool>? same=null, Func<T,string>? unique=null, Func<T,string?>? validate=null, bool ordered=false,
+        Func<RowChange<T>,string?>? checkChange=null,ImmutableArray<string> inputColumns=default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         Key=key;
@@ -98,6 +111,10 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
         _unique=unique;
         _validate=validate;
         _ordered=ordered;
+        _checkChange=checkChange;
+        _columns=inputColumns.IsDefault ? [] : inputColumns;
+        if (_columns.Any(string.IsNullOrWhiteSpace) || _columns.Distinct().Count()!=_columns.Length)
+            throw new DocumentRuleException("Не подтверждены колонки ввода секции.");
         if (documentId<0 || Rows.Any(x=>x.Section!=key || x.DocumentId!=documentId || documentId==0 ||
                 x.Id is not >0 || x.LocalId==Guid.Empty) ||
             Rows.DistinctBy(x=>x.Id).Count()!=Rows.Length || Rows.DistinctBy(x=>x.LocalId).Count()!=Rows.Length)
@@ -116,6 +133,9 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
         _unique=source._unique;
         _validate=source._validate;
         _ordered=source._ordered;
+        _checkChange=source._checkChange;
+        _columns=source._columns;
+        _origin=source._origin;
     }
 
     /// <summary>Сопоставляет два варианта ключа при чтении старых позиций.</summary>
@@ -132,6 +152,27 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
         for (var i=0;i<Rows.Length;i++) if (Rows[i].LocalId==local) return i;
         throw new DocumentRuleException("Позиция не принадлежит этой секции.");
     }
+
+    /// <summary>Один адрес для поля в DOM, черновика и ошибки. После записи ключ определяется владельцем, PK и версией.</summary>
+    public string CellKey(Guid local,string column)
+    {
+        if (!_columns.Contains(column)) throw new DocumentRuleException("Неизвестная колонка позиции.");
+        return CellKey(Rows[Index(local)],column);
+    }
+
+    private string CellKey(DocumentRow<T> row,string column)
+    {
+        var rowKey=row.Id is int id ? FormattableString.Invariant($"pk/{id}/{row.Version}") : $"new/{row.LocalId:N}";
+        return FormattableString.Invariant($"cell/{DocumentId}/{Uri.EscapeDataString(Key)}/{rowKey}/{Uri.EscapeDataString(column)}");
+    }
+
+    IEnumerable<(string Path,Guid Local,string Column)> ISectionSource.Cells() =>
+        Rows.SelectMany(row=>_columns.Select(column=>(CellKey(row,column),row.LocalId,column)));
+
+    bool ISectionSource.Owns(IDocumentSection values) => values is DocumentSection<T> set && set._origin==_origin;
+
+    IDocumentSection ISectionSource.Apply(IDocumentSection values) =>
+        values is DocumentSection<T> set ? Restore(set.ChangesOnly()) : throw new DocumentConflictException();
 
     /// <summary>Создаёт локальную строку без присвоения постоянного ключа.</summary>
     public DocumentSection<T> Add(T data) => new(this,Rows.Add(new(Guid.NewGuid(),DocumentId,Key,null,0,data)));
@@ -159,7 +200,7 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
     public DocumentSection<T> Copy(Func<T,T> copy)
     {
         if (State!=SectionState.Complete) throw new DocumentRuleException("Состав не загружен.");
-        var result=new DocumentSection<T>(Key,0,State,[],_same,_unique,_validate,_ordered);
+        var result=new DocumentSection<T>(Key,0,State,[],_same,_unique,_validate,_ordered,_checkChange,_columns);
         return Rows.Aggregate(result,(current,row)=>current.Add(copy(row.Data)));
     }
 
@@ -189,6 +230,10 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
             yield return new(Key,"Для сохранения загрузите все позиции.");
             yield break;
         }
+        if (_checkChange!=null)
+            foreach (var change in Plan())
+                if (_checkChange(change) is {} reason)
+                    yield return new($"{Key}/{(change.After??change.Before)!.LocalId:N}",reason);
         HashSet<string> keys=[];
         foreach (var row in Rows)
         {
@@ -211,13 +256,17 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
     private sealed record Draft(string Key,int Owner,DocumentRow<T>[] Source,DocumentRow<T>[] Rows,int[] Removed);
 
     /// <inheritdoc/>
-    public string SaveInput() => JsonSerializer.Serialize(new Draft(Key,DocumentId,[.._original],[..Rows],
-        [..Plan().Where(x=>x.After==null).Select(x=>x.Before!.Id!.Value)]));
+    public string SaveInput() => JsonSerializer.Serialize(ChangesOnly());
+
+    private Draft ChangesOnly() => new(Key,DocumentId,[.._original],[..Rows],
+        [..Plan().Where(x=>x.After==null).Select(x=>x.Before!.Id!.Value)]);
 
     /// <inheritdoc/>
-    public IDocumentSection RestoreInput(string input)
+    public IDocumentSection RestoreInput(string input) =>
+        Restore(JsonSerializer.Deserialize<Draft>(input) ?? throw new DocumentConflictException());
+
+    private DocumentSection<T> Restore(Draft draft)
     {
-        var draft=JsonSerializer.Deserialize<Draft>(input) ?? throw new DocumentConflictException();
         if (State!=SectionState.Complete || draft.Key!=Key || draft.Owner!=DocumentId ||
             draft.Rows==null || draft.Source==null || draft.Removed==null ||
             !Matches(new DocumentSection<T>(Key,DocumentId,State,draft.Source)))
@@ -235,9 +284,13 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
         // Отсутствие строки в отфильтрованном виде никогда не заменяет явный список удалений.
         if (draft.Removed.Distinct().Count()!=draft.Removed.Length ||
             !original.Keys.Except(found).ToHashSet().SetEquals(draft.Removed)) throw new DocumentConflictException();
-        var verified=new DocumentSection<T>(Key,DocumentId,State,
-            _original.Select(row=>row with { LocalId=original[row.Id!.Value].LocalId }),_same,_unique,_validate,_ordered);
-        return new DocumentSection<T>(verified,[..draft.Rows]);
+        var baseline=_original.Select(row=>row with { LocalId=original[row.Id!.Value].LocalId }).ToImmutableArray();
+        if (!_ordered && !draft.Source.Where(row=>found.Contains(row.Id!.Value)).Select(row=>row.Id)
+            .SequenceEqual(draft.Rows.Where(row=>row.Id!=null).Select(row=>row.Id)))
+            throw new DocumentConflictException();
+        var result=new DocumentSection<T>(this,[..draft.Rows]) { _original=baseline };
+        if (result.Validate().FirstOrDefault(x=>x.Blocks) is {} issue) throw new DocumentRuleException(issue.Message);
+        return result;
     }
 
     /// <inheritdoc/>
@@ -253,7 +306,7 @@ public sealed class DocumentSection<T> : IDocumentSection where T : notnull
             if (saved.Id<=0 || row.Id!=null && row.Id!=saved.Id)
                 throw new DocumentRuleException("Не подтверждён ключ позиции.");
             return row with { DocumentId=documentId, Id=saved.Id, Version=saved.Version };
-        }),_same,_unique,_validate,_ordered);
+        }),_same,_unique,_validate,_ordered,_checkChange,_columns);
     }
 }
 
@@ -282,8 +335,35 @@ public sealed class DocumentSections
     public DocumentSections With<T>(DocumentSection<T> replacement) where T:notnull
     {
         var old=Get<T>(replacement.Key);
-        if (old.DocumentId!=replacement.DocumentId) throw new DocumentRuleException("Чужая секция.");
+        if (!((ISectionSource)old).Owns(replacement))
+            throw new DocumentRuleException("Изменения не принадлежат исходному набору.");
         return new([..Items.Replace(old,replacement)]);
+    }
+
+    internal void RequireOrigin(DocumentSections proposed)
+    {
+        if (Items.Length!=proposed.Items.Length || Items.Zip(proposed.Items).Any(pair=>
+            pair.First is not ISectionSource source || !source.Owns(pair.Second)))
+            throw new DocumentRuleException("Нельзя менять источник или правила секции.");
+    }
+
+    internal DocumentSections Apply(DocumentSections proposed)
+    {
+        if (Items.Length!=proposed.Items.Length) throw new DocumentConflictException();
+        return new([..Items.Zip(proposed.Items).Select(x=>((ISectionSource)x.First).Apply(x.Second))]);
+    }
+
+    internal bool OwnsCell(string path) => Items.OfType<ISectionSource>().Any(s=>s.Cells().Any(c=>c.Path==path));
+
+    internal string? TransferCell(string path,DocumentSections accepted)
+    {
+        foreach (var (before,after) in Items.Zip(accepted.Items))
+        {
+            var cell=((ISectionSource)before).Cells().SingleOrDefault(c=>c.Path==path);
+            if (cell.Path!=null && before.Key==after.Key)
+                return ((ISectionSource)after).Cells().SingleOrDefault(c=>c.Local==cell.Local && c.Column==cell.Column).Path;
+        }
+        return null;
     }
 
     /// <summary>Сверяет исходный состав с повторно прочитанным состоянием.</summary>

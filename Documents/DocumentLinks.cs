@@ -110,6 +110,10 @@ public sealed class DocumentLinks
         }
     }
 
+    internal bool Uses(ImmutableArray<BasisRule> rules) => rules.Length==_rules.Count && rules.All(expected=>
+        _rules.TryGetValue(expected.FieldId,out var actual) && actual.Required==expected.Required &&
+        actual.Multiple==expected.Multiple && actual.AllowedTypes.SetEquals(expected.AllowedTypes));
+
     /// <summary>Сравнивает все исходные строки с повторной выборкой, включая чужую вставку и обновление аудита.</summary>
     public bool Matches(DocumentLinks fresh) => Complete && fresh.Complete && DocumentId==fresh.DocumentId &&
         _original.SequenceEqual(fresh.Items) && _rules.Count==fresh._rules.Count && _rules.All(pair=>

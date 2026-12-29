@@ -134,7 +134,7 @@ public sealed record DocumentSnapshot<T>(int Id,int Actor,DocumentTypeInfo Type,
 }
 
 /// <summary>Деловое описание. Правила типа могут только сузить общий допуск.</summary>
-public sealed class DocumentDefinition<T>(DocumentMap<T> map) where T:class
+public sealed partial class DocumentDefinition<T>(DocumentMap<T> map) where T:class
 {
     /// <summary>Привязки предметных полей.</summary>
     public DocumentMap<T> Map { get; } = map;
@@ -154,7 +154,9 @@ public sealed class DocumentDefinition<T>(DocumentMap<T> map) where T:class
     {
         if (snapshot.Type.Code!=Map.Type || !snapshot.Content.Sections.Items.Select(x=>x.Key).SequenceEqual(Sections))
             throw new DocumentRuleException("Состав документа не соответствует типу.");
-        return Map.Resolve(snapshot.Type.Fields);
+        var binding=Map.Resolve(snapshot.Type.Fields);
+        binding.RequireComposition(this,snapshot.Content);
+        return binding;
     }
 }
 

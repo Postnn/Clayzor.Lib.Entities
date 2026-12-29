@@ -7,7 +7,14 @@ using Dapper;
 namespace Clayzor.Lib.Entities.Documents;
 
 /// <summary>Отказ по проверяемому условию документа до исполнения либо после доказанного отката.</summary>
-public sealed class DocumentRuleException(string message) : InvalidOperationException(message);
+public sealed class DocumentRuleException(string message,bool accessRevoked=false,int? deniedId=null) : InvalidOperationException(message)
+{
+    /// <summary>Проверенная потеря доступа к текущей цели, отличная от временной ошибки и отказа записи.</summary>
+    public bool AccessRevoked { get; }=accessRevoked;
+
+    /// <summary>Отказ в просмотре другой карточки, например похожей, не лишает доступа к текущей.</summary>
+    public bool Revokes(int documentId) => AccessRevoked && (deniedId==null || deniedId==documentId);
+}
 
 /// <summary>Полный неизменяемый набор физических значений. Тип документа работает только через свои привязки.</summary>
 public sealed class DocumentValues

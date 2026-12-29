@@ -82,6 +82,9 @@ public interface IVacationReplacements
 public sealed class VacationRoster(IVacationReplacements data)
 {
     private int _writing;
+    // Отдельно от подтверждённого состава и очереди повторяемых строк. Только для сверки пользователем.
+    internal VacationReplacement? Proposed { get; private set; }
+    internal bool ProposedRemoval { get; private set; }
     private ImmutableArray<VacationReplacement> _rows=[];
     /// <summary>Пользовательская ревизия. Принятие серверного ключа не является правкой.</summary>
     public long Revision { get; private set; }
@@ -230,7 +233,7 @@ public sealed class VacationRoster(IVacationReplacements data)
         }
         if (session.CoreChanged || session.Raw.Count>0 || Pending)
             throw new DocumentRuleException("Сначала завершите изменения документа и незаписанных строк.");
-        await WriteAsync(session.Source,original,desired,ct,session);
+        await WriteAsync(session.Source,original,desired,ct,session,true);
         Revision++;
     }
 
@@ -242,27 +245,40 @@ public sealed class VacationRoster(IVacationReplacements data)
     }
 
     private async Task WriteAsync(DocumentSnapshot<VacationBody> saved,VacationReplacement? original,
-        VacationReplacement? desired,CancellationToken ct,DocumentSession<VacationBody>? editor=null)
+        VacationReplacement? desired,CancellationToken ct,DocumentSession<VacationBody> editor,bool immediate=false)
     {
         if (Interlocked.CompareExchange(ref _writing,1,0)!=0) throw new DocumentRuleException("Замещение уже записывается.");
         var local=original is { Id:null };
         var started=false;
         try
         {
-            if (editor!=null)
+            if (immediate)
             {
                 var revision=editor.Revision;
                 await VerifyAsync(saved,editor.Input.Body,ct);
                 if (revision!=editor.Revision || editor.Blocked || editor.Busy || editor.DescriptionEdit!=null)
                     throw new DocumentConflictException();
             }
-            started=true;
-            var result=await data.ApplyAsync(saved,local ? null : original,desired,ct);
+            if (immediate)
+            {
+                Proposed=desired??original;
+                ProposedRemoval=desired==null;
+            }
+            var target=original??desired!;
+            var pending=new DocumentPending(DocumentPhase.Related,saved.Id,target.LocalId,target.Id,target.DeputyId);
+            var result=await editor.SendAsync(pending,()=>
+            {
+                started=true;
+                return data.ApplyAsync(saved,local ? null : original,desired,ct);
+            },ct);
             if ((desired!=null && result==null) || result!=null && (result.Id is not >0 || result.DocumentId!=saved.Id ||
                 result.EmployeeId!=saved.Content.Body.EmployeeId || result.Version==null ||
                 result.LocalId!=(original??desired)!.LocalId || result.DeputyId!=(original??desired)!.DeputyId ||
                 result.State!=ReplacementState.Saved || original?.Id!=null && result.Id!=original.Id))
+            {
+                editor.BlockUncertain(pending);
                 throw new DocumentWriteException("База не подтвердила ключ замещения.",true,new InvalidOperationException());
+            }
             Replace(original,result);
             IndependentChanges=true;
             AcceptedChanges++;
@@ -278,11 +294,15 @@ public sealed class VacationRoster(IVacationReplacements data)
             if (local) Replace(original,original! with { State=Unknown?ReplacementState.Unknown:ReplacementState.Rejected });
             throw;
         }
-        finally { Volatile.Write(ref _writing,0); }
+        finally
+        {
+            if (!Unknown) { Proposed=null; ProposedRemoval=false; }
+            Volatile.Write(ref _writing,0);
+        }
     }
 
     /// <summary>Только по явному действию. Останавливается на первой ошибке без повторения уже принятых строк.</summary>
-    public async Task FlushAsync(DocumentSnapshot<VacationBody> saved,CancellationToken ct)
+    internal async Task FlushAsync(DocumentSession<VacationBody> session,DocumentSnapshot<VacationBody> saved,CancellationToken ct)
     {
         if (!saved.HasForm || saved.Id<=0 || Unknown || _rows.Any(x=>x.State==ReplacementState.Rejected))
             throw new DocumentRuleException("Проверьте незаписанные замещения.");
@@ -291,7 +311,7 @@ public sealed class VacationRoster(IVacationReplacements data)
         {
             if (Revision!=revision) throw new DocumentRuleException("Список замещений изменился.");
             ct.ThrowIfCancellationRequested();
-            await WriteAsync(saved,row,row,ct);
+            await WriteAsync(saved,row,row,ct,session);
         }
     }
 }

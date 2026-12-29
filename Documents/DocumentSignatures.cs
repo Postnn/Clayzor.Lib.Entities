@@ -34,6 +34,17 @@ public sealed record DocumentSignature(SignFact Fact,string Text,string ActorNam
 {
     /// <summary>Имя фактического автора и представляемого различаются.</summary>
     public bool IsDelegated => Fact.Actor!=Fact.EmployeeFor;
+
+    /// <summary>Служебное событие не выдаётся за реальную подпись.</summary>
+    public string? KindText => Fact.Id<=0 ? null : Fact.Kind==SignatureKind.Final ? "Завершающая подпись" : "Обычная подпись";
+
+    /// <summary>Имена могут быть пустыми или совпадать. Коды сотрудников проверены по независимым фактам.</summary>
+    public string Confirmation(string time)
+    {
+        static string Person(string name,int id) => string.IsNullOrWhiteSpace(name) ? $"сотрудник №{id}" : $"{name} (№{id})";
+        return $"Документ №{Fact.DocumentId}. {KindText} №{Fact.Id} от {time}. " +
+            $"Подписал {Person(ActorName,Fact.Actor)} за {Person(ForName,Fact.EmployeeFor)}.";
+    }
 }
 
 /// <summary>Полный снимок подписей именно ЭФ вместе с допуском, в том числе при нуле строк.</summary>

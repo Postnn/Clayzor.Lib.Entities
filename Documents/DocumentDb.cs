@@ -26,7 +26,7 @@ public sealed class DocumentActor(DbManager users,Func<Task<string?>> principal)
         ct.ThrowIfCancellationRequested();
         if (_current==null) return await VerifyAsync(ct);
         if (!string.Equals(await principal(),_principal,StringComparison.OrdinalIgnoreCase))
-            throw new DocumentRuleException("Владелец формы изменился.");
+            throw new DocumentRuleException("Владелец формы изменился.",true);
         return _current;
     }
 
@@ -35,8 +35,9 @@ public sealed class DocumentActor(DbManager users,Func<Task<string?>> principal)
     {
         var login=await principal();
         var employee=await Employee.GetCurrentWithRolesAsync(users,login,ct);
-        if (employee is not { Id:>0 } || _current!=null && employee.Id!=_current.Id)
-            throw new DocumentRuleException("Не удалось подтвердить текущего сотрудника.");
+        if (employee is not { Id:>0 } || _current!=null &&
+            (employee.Id!=_current.Id || !string.Equals(login,_principal,StringComparison.OrdinalIgnoreCase)))
+            throw new DocumentRuleException("Не удалось подтвердить текущего сотрудника.",true);
         _principal=login;
         return _current=employee;
     }
@@ -95,4 +96,10 @@ internal interface ISqlDocumentSection
     string Key { get; }
     Task<IDocumentSection> ReadAsync(DbConnection db,DbTransaction tx,int id,int actor,CancellationToken ct);
     Task<IReadOnlyList<RowReceipt>> WriteAsync(DbConnection db,DbTransaction tx,int id,int actor,IDocumentSection changes,CancellationToken ct);
+}
+
+/// <summary>Доказательство полноты финансовой выборки для конкретного источника, типа, документа и сотрудника.</summary>
+internal interface ISqlFinancialVisibility
+{
+    Task<bool> IsCompleteAsync(DbConnection db,DbTransaction? tx,int type,int id,int actor,CancellationToken ct);
 }

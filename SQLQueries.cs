@@ -8404,6 +8404,7 @@ ELSE
           THEN 1 ELSE 0 END AS Editable
         FROM dbo.vwДокументы d
         WHERE d.КодДокумента=@Id AND d.КодТипаДокумента=@Type
+          AND (@HasForm=0 OR EXISTS (SELECT 1 FROM dbo.vwДокументыДанные WHERE КодДокумента=@Id))
           AND EXISTS(SELECT 1 FROM Инвентаризация.dbo.Сотрудники u WHERE u.КодСотрудника=@Actor AND u.SID=SUSER_SID());
         """;
 

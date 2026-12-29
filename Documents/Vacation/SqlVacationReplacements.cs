@@ -116,7 +116,8 @@ public sealed class SqlVacationReplacements(DocumentSources sources,IDocumentSto
                 x.First==desired.First.ToDateTime(TimeOnly.MinValue) && x.Until==desired.Until.ToDateTime(TimeOnly.MinValue) &&
                 (before==null || x.Id==before.Id)).ToArray();
             if (matches.Length!=1 || matches[0].Id<=0)
-                throw new DocumentWriteException("Ключ замещения не подтверждён.",true,new InvalidOperationException());
+                // Проверка ещё внутри транзакции. Только её владелец знает, подтвердился ли откат.
+                throw new InvalidOperationException("Ключ замещения не подтверждён.");
             return matches[0].ToReplacement(item.LocalId);
         },ct);
     }

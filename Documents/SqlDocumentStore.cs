@@ -12,16 +12,21 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     private readonly DocumentSources _sources;
     private readonly DocumentDefinition<T> _definition;
     private readonly ISqlDocumentSection[] _sections;
+    // Подтверждение полноты фильтруемого представления — договор конкретного контура и роли.
+    // Без отдельной реализации снятие завершающей подписи остаётся закрытым даже при нуле строк.
+    private readonly ISqlFinancialVisibility? _visibility;
     private int Type => _definition.Map.Type;
 
     /// <summary>Без позиций не выполняются обращения к таблицам позиций.</summary>
     public SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition) : this(sources,definition,[]) { }
 
-    internal SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition,ISqlDocumentSection[] sections)
+    internal SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition,ISqlDocumentSection[] sections,
+        ISqlFinancialVisibility? visibility=null)
     {
         _sources=sources;
         _definition=definition;
-        _sections=sections;
+        _sections=[..sections];
+        _visibility=visibility;
         if (!definition.Sections.SequenceEqual(sections.Select(x=>x.Key)))
             throw new DocumentRuleException("Не настроены источники секций.");
     }
@@ -121,7 +126,7 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     {
         var employee=expected.HasValue ? await _sources.Actor.VerifyAsync(ct) : await _sources.Actor.CurrentAsync(ct);
         if (employee.Id<=0 || expected.HasValue && employee.Id!=expected.Value)
-            throw new DocumentRuleException("Не подтверждён сотрудник документа.");
+            throw new DocumentRuleException("Не подтверждён сотрудник документа.",true);
         var people=await _sources.Users.QueryRequiredAsync<SigningPerson>(
             SQLQueries.DocumentRepresentatives,new { Actor=employee.Id },ct);
         var access=await TablePermissions.ReadAsync(_sources.Archive,"dbo.ПодписиДокументов",ct);
@@ -135,7 +140,7 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
         var current=await _sources.Actor.CurrentAsync(ct);
         if (current.Id!=original.Actor) return null;
         var visible=(await _sources.Archive.QueryRequiredAsync<int?>(SQLQueries.DocumentPresence,
-            new { original.Id,Type,original.Actor },ct)).SingleOrDefault();
+            new { original.Id,Type,original.Actor,original.HasForm },ct)).SingleOrDefault();
         return visible.HasValue ? visible==1 && original.Editable : null;
     }
 
@@ -161,7 +166,7 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
             new(SQLQueries.DocumentMetadata,args,tx,cancellationToken:ct),async sets=>
             {
                 var info=(await sets.ReadAsync<TypeData>()).SingleOrDefault()
-                    ?? throw new DocumentRuleException("Нет доступа к типу документа или не определена нумерация.");
+                    ?? throw new DocumentRuleException("Нет доступа к типу документа или не определена нумерация.",true);
                 var rows=(await sets.ReadAsync<FieldData>()).Select(x=>new DocumentFieldInfo(x.Id,x.DocumentType,
                     x.Column,x.Kind,x.Required,x.Scale,x.Calculated,x.Multiple,null,x.Label,x.Order)).ToImmutableArray();
                 return (info,rows);
@@ -185,8 +190,10 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
                 new(SQLQueries.DocumentRead(writing),args,tx,cancellationToken:ct),async sets=>
                 {
                     var row=(await sets.ReadAsync<HeaderData>()).SingleOrDefault();
-                    if (row==null || row.Type!=Type || row.Id!=id || !row.Date.HasValue || !row.ChangedAt.HasValue)
-                        throw new DocumentRuleException("Карточка недоступна, не заполнена либо относится к другому типу.");
+                    if (row==null || row.Type!=Type || row.Id!=id)
+                        throw new DocumentRuleException("Карточка недоступна или относится к другому типу.",true,id);
+                    if (!row.Date.HasValue || !row.ChangedAt.HasValue)
+                        throw new DocumentRuleException("Не заполнены дата или версия карточки.");
                     header=new(DateOnly.FromDateTime(row.Date.Value),row.Name,row.Number,row.Description,
                         string.IsNullOrEmpty(row.Number) ? mode==NumberMode.Automatic ? NumberChoice.Generate : NumberChoice.Without : NumberChoice.Text);
                     var data=(await sets.ReadAsync()).Cast<IDictionary<string,object?>>().SingleOrDefault();
@@ -227,6 +234,16 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
             writable,writable,meta.CanDescribe,archive.VerifiedDeletionEffect!=null && !signs.Signed,grants.CanInsert || grants.CanDelete);
         var snapshot=new DocumentSnapshot<T>(id,scope.Actor,type,audit,archive,values,
             new(header,map.Read(values),links,new([..sections])),signs,rights);
+        if (id>0 && !snapshot.HasForm && !snapshot.Signs.Signed)
+        {
+            // Отсутствие строки фильтруемого представления не доказывает пустоту.
+            // Процедура отдельно возвращает Права по видимости и ЕстьДанные по физическому набору.
+            // Перепроверяем тот же ключ и версию также при записи под блокировками DocumentRead(true).
+            var query=SimilarKey.From(snapshot,header,values) with { Id=0 };
+            var match=(await SimilarAsync(db,tx,query,scope.Actor,ct)).SingleOrDefault(x=>x.Id==id);
+            if (match==null || !match.CanAttach || match.Version!=audit.HeaderUtc)
+                snapshot=snapshot with { Rights=rights with { Attach=false } };
+        }
         snapshot.Require(Type,id,scope.Actor);
         _definition.Bind(snapshot);
         return snapshot;

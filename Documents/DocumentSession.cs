@@ -1,17 +1,15 @@
 using System.Collections.Immutable;
-using Microsoft.Data.SqlClient;
 
 namespace Clayzor.Lib.Entities.Documents;
 
 /// <summary>Один владелец изменений, согласий и последовательности команд одной открытой формы.</summary>
-public sealed class DocumentSession<T> where T:class
+public sealed partial class DocumentSession<T> where T:class
 {
     private readonly IDocumentStore<T> _store;
     private readonly DocumentDefinition<T> _definition;
     private readonly IDocumentCompanion<T>? _related;
     private long _revision;
     private int _busy;
-    private bool _unknown;
     private readonly Dictionary<string,string> _raw=[];
     private string? _descriptionEdit;
 
@@ -48,7 +46,7 @@ public sealed class DocumentSession<T> where T:class
     /// <summary>Ожидание решения, чтения или выполнения.</summary>
     public bool Busy => Volatile.Read(ref _busy)!=0;
     /// <summary>Выяснение результата возможно только независимой сверкой.</summary>
-    public bool Unknown => _unknown || _related?.Unknown==true;
+    public bool Unknown => _uncertain!=null || _related?.Unknown==true;
     /// <summary>Перезапись более свежего содержимого запрещена.</summary>
     public bool Conflict { get; private set; }
     /// <summary>Есть ошибки последующего чтения.</summary>
@@ -65,7 +63,17 @@ public sealed class DocumentSession<T> where T:class
     public bool Modified => CoreChanged || Pending || _raw.Count>0 ||
         _descriptionEdit!=null && _descriptionEdit!=Source.Content.Header.Description;
     /// <summary>Запрет на запись из текущего состояния.</summary>
-    public bool Blocked => Print || Unknown || Conflict || NeedsRead || Deleted;
+    public bool Blocked => Print || Unknown || Conflict || NeedsRead || Deleted || Revoked;
+    /// <summary>До повторного открытия нет разрешения ни на одну команду старой модели.</summary>
+    public bool Revoked { get; private set; }
+
+    /// <summary>Окончательно закрывает текущую сессию для действий, включая запоздалый ввод.</summary>
+    public void RevokeAccess()
+    {
+        Revoked=true;
+        ProtectInputAsync=null;
+        _revision++;
+    }
     /// <summary>Контракт последствий удаления должен быть доказан на снимке хранилищем.</summary>
     public bool CanDelete => !Blocked && !Modified && _descriptionEdit==null && Source.HasForm &&
         Source.Rights.Delete && _related?.PreventDeletion!=true && !Source.Signs.Signed && Source.Archive.ImagesComplete &&
@@ -77,6 +85,10 @@ public sealed class DocumentSession<T> where T:class
     /// <summary>Отдельные проверки полей и уведомления бизнес-правил.</summary>
     public ImmutableArray<DocumentIssue> Issues { get; private set; } = [];
 
+    /// <summary>Одинаковая политика типа при построении команды, согласии и исполнении.</summary>
+    public SignatureDecision Signature(SignatureKind kind,int? employeeFor=null,int? removeId=null) =>
+        _definition.Decide(Source,Input,kind,employeeFor,removeId);
+
     /// <summary>Регистрирует изменение полей как одну ревизию, включая зависимые вычисления.</summary>
     public void Change(DocumentContent<T> value)
     {
@@ -84,18 +96,28 @@ public sealed class DocumentSession<T> where T:class
         if (Input==value) return;
         if (Busy && (Input.Links!=value.Links || Input.Sections!=value.Sections))
             throw new DocumentRuleException("Дождитесь сохранения строк и связей.");
+        Source.Content.Sections.RequireOrigin(value.Sections);
+        if (!value.Links.Matches(Source.Content.Links)) throw new DocumentRuleException("Изменился источник связей.");
+        if (Input.Sections!=value.Sections)
+            foreach (var path in _raw.Keys.Where(IsCell).Where(x=>!value.Sections.OwnsCell(x)).ToArray()) _raw.Remove(path);
         Input=value;
-        Issues=[];
+        KeepCellIssues();
         _revision++;
     }
+
+    // Обновление одной ячейки не скрывает ещё не исправленные ошибки соседних.
+    private void KeepCellIssues() => Issues=[..Issues.Where(x=>IsCell(x.Path) && _raw.ContainsKey(x.Path))];
+
+    private static bool IsCell(string path) => path.StartsWith("cell/",StringComparison.Ordinal);
 
     /// <summary>Меняет только состояние непринятого ввода. Null означает подтверждённое значение.</summary>
     public void SetRaw(string path,string? text)
     {
         if (!Editable) return;
+        if (IsCell(path) && !Input.Sections.OwnsCell(path)) throw new DocumentConflictException();
         if (text==null ? !_raw.Remove(path) : _raw.TryGetValue(path,out var old) && old==text) return;
         if (text!=null) _raw[path]=text;
-        Issues=[];
+        KeepCellIssues();
         _revision++;
     }
 
@@ -120,7 +142,7 @@ public sealed class DocumentSession<T> where T:class
         var input=Input;
         var revision=Revision;
         List<DocumentIssue> result=[.._raw.Keys.Select(x=>new DocumentIssue(x,"Завершите ввод значения."))];
-        foreach (var id in Fields.Missing(input.Body))
+        foreach (var id in Fields.Missing(input))
             result.Add(new(id.ToString(),"Обязательное поле."));
         if (input.Header.Description.Length>500 || _descriptionEdit?.Length>500)
             result.Add(new("description","Допускается не более 500 символов."));
@@ -138,15 +160,28 @@ public sealed class DocumentSession<T> where T:class
     {
         if (Blocked || Interlocked.CompareExchange(ref _busy,1,0)!=0)
             return new(Unknown?DocumentOutcome.Unknown:DocumentOutcome.Refused,Source.Id,"Команда недоступна.");
-        bool core=false, signed=false, writing=false, changedTarget=false;
+        bool core=false, signed=false, changedTarget=false;
+        var signing=intent is DocumentIntent.Sign or DocumentIntent.Finish;
         var rev=Revision;
         bool Current() => !ct.IsCancellationRequested && rev==Revision && !Blocked;
-        DocumentResult Result(DocumentOutcome state,string? reason=null,Exception? failure=null) =>
-            new(core && state is DocumentOutcome.Cancelled or DocumentOutcome.Refused ? DocumentOutcome.Partial : state,
+        DocumentResult Result(DocumentOutcome state,string? reason=null,Exception? failure=null)
+        {
+            if (state==DocumentOutcome.Unknown && _uncertain!=null) reason=_uncertain.Message;
+            else if (core && signing && !signed)
+                reason=$"Документ №{Source.Id} сохранён. Подпись не добавлена."+(string.IsNullOrEmpty(reason)?"":" "+reason);
+            return new(core && state is DocumentOutcome.Cancelled or DocumentOutcome.Refused ? DocumentOutcome.Partial : state,
                 Source.Id,reason,core,signed,failure);
+        }
+
         void Adopt(DocumentSnapshot<T> saved,DocumentContent<T> submitted)
         {
             var late=Input;
+            foreach (var path in _raw.Keys.Where(IsCell).ToArray())
+            {
+                var next=late.Sections.TransferCell(path,saved.Content.Sections);
+                if (next==null) { SetConflict(); continue; }
+                if (_raw.Remove(path,out var text)) _raw[next]=text;
+            }
             Fields=_definition.Bind(saved);
             Source=saved;
             Input=saved.Content with
@@ -154,6 +189,9 @@ public sealed class DocumentSession<T> where T:class
                 Body=EqualityComparer<T>.Default.Equals(late.Body,submitted.Body) ? saved.Content.Body : late.Body,
                 Header=late.Header==submitted.Header ? saved.Content.Header : late.Header with
                 {
+                    Date=late.Header.Date==submitted.Header.Date ? saved.Content.Header.Date : late.Header.Date,
+                    Name=late.Header.Name==submitted.Header.Name ? saved.Content.Header.Name : late.Header.Name,
+                    Description=late.Header.Description==submitted.Header.Description ? saved.Content.Header.Description : late.Header.Description,
                     Number=late.Header.Number==submitted.Header.Number ? saved.Content.Header.Number : late.Header.Number,
                     Choice=late.Header.Number==submitted.Header.Number && late.Header.Choice==submitted.Header.Choice ?
                         saved.Content.Header.Choice : late.Header.Choice
@@ -174,9 +212,8 @@ public sealed class DocumentSession<T> where T:class
                 if (text==null || !original.HasForm || !original.Rights.Description || text.Length>500 || CoreChanged || Pending)
                     throw new DocumentRuleException("Проверьте доступ и длину описания.");
                 if (text==original.Content.Header.Description) return Result(DocumentOutcome.Unchanged);
-                writing=true;
-                var described=await _store.DescribeAsync(original,text,ct);
-                writing=false;
+                var described=await SendAsync(new(DocumentPhase.Description,id),
+                    ()=>_store.DescribeAsync(original,text,ct),ct);
                 Adopt(described,input);
                 if (rev==Revision) _descriptionEdit=null;
                 core=true;
@@ -192,9 +229,11 @@ public sealed class DocumentSession<T> where T:class
                     return Result(DocumentOutcome.Cancelled);
                 if (_related!=null) await _related.VerifyAsync(original,input,intent,ct);
                 if (!Current()) return Result(DocumentOutcome.Cancelled);
-                writing=true;
-                await _store.DeleteFormAsync(original,ct);
-                writing=false;
+                await SendAsync(new(DocumentPhase.Deletion,id),async ()=>
+                {
+                    await _store.DeleteFormAsync(original,ct);
+                    return true;
+                },ct);
                 Deleted=true;
                 core=true;
                 return Result(DocumentOutcome.Accepted);
@@ -205,24 +244,23 @@ public sealed class DocumentSession<T> where T:class
                     throw new DocumentRuleException("Снятие подписи недоступно.");
                 var row=original.Signs.RequireRemoval(id,signatureId.Value);
                 var fact=row.Fact;
+                Signature(fact.Kind,fact.EmployeeFor,fact.Id).Require();
                 var effect=fact.Kind==SignatureKind.Final ? await _store.ReadEffectAsync(original,ct) : FinancialEffect.None;
                 if (!effect.Safe) throw new DocumentRuleException("Снятие заблокировано до проверки финансовых последствий.");
                 if (!Current()) return Result(DocumentOutcome.Cancelled);
                 if (fact.Actor!=original.Actor && fact.EmployeeFor!=original.Actor &&
-                    !await questions.ConfirmAsync("Снять чужую подпись?",$"{row.ForName}, подписал {row.ActorName}. Документ №{id}.",ct))
+                    !await questions.ConfirmAsync("Снять чужую подпись?",row.Confirmation(questions.EventTime(fact.AtUtc)),ct))
                     return Result(DocumentOutcome.Cancelled);
                 if (!Current() || !effect.Transactions.IsEmpty && !await questions.ConfirmAsync("Финансовые последствия",
                     $"Снятие подписи затронет операций — {effect.Transactions.Length}. Продолжить?",ct) || !Current())
                     return Result(DocumentOutcome.Cancelled);
-                writing=true;
-                var unsigned=await _store.ChangeSignatureAsync(new(original,fact.Kind,fact.EmployeeFor,fact.Id,effect),ct);
-                writing=false;
+                var unsigned=await SendAsync(new(DocumentPhase.Revocation,id,RowId:fact.Id,EmployeeFor:fact.EmployeeFor,Kind:fact.Kind),
+                    ()=>_store.ChangeSignatureAsync(new(original,fact.Kind,fact.EmployeeFor,fact.Id,effect),ct),ct);
                 Adopt(unsigned,input);
                 signed=true;
                 return Result(DocumentOutcome.Accepted);
             }
 
-            var signing=intent is DocumentIntent.Sign or DocumentIntent.Finish;
             var kind=intent==DocumentIntent.Finish ? SignatureKind.Final : SignatureKind.Ordinary;
             var attach=id>0 && !original.HasForm;
             if (attach && intent!=DocumentIntent.Attach || !attach && intent==DocumentIntent.Attach)
@@ -230,15 +268,12 @@ public sealed class DocumentSession<T> where T:class
             if (!signing && !Modified && !attach) return Result(DocumentOutcome.Unchanged);
             if ((CoreChanged || !original.HasForm) && !original.Editable)
                 throw new DocumentRuleException("Изменение документа недоступно.");
-            if (signing && original.HasForm && (!original.Rights.Sign || !original.Signs.Allows(kind)))
-                throw new DocumentRuleException("Нет допуска к подписи.");
+            if (signing) Signature(kind).Require();
             await ValidateAsync(ct);
             if (!Current()) return Result(DocumentOutcome.Cancelled,"Ввод изменился. Проверьте данные.");
             if (Issues.Any(x=>x.Blocks)) return Result(DocumentOutcome.Refused,Issues.First(x=>x.Blocks).Message);
             if (_related!=null) await _related.VerifyAsync(original,input,intent,ct);
             if (!Current()) return Result(DocumentOutcome.Cancelled);
-            if (signing && _definition.RestrictSign?.Invoke(input,kind) is { } restriction)
-                return Result(DocumentOutcome.Refused,restriction);
             if (signing && (Modified || !original.HasForm) && !await questions.ConfirmAsync("Сохранить перед подписью?",
                 "Сначала будут сохранены документ и связанные строки. При отказе подписи они останутся в базе.",ct))
                 return Result(DocumentOutcome.Cancelled);
@@ -257,9 +292,7 @@ public sealed class DocumentSession<T> where T:class
                     if (!Current()) return Result(DocumentOutcome.Cancelled);
                     if (issues.FirstOrDefault(x=>x.Blocks) is {} problem) throw new DocumentRuleException(problem.Message);
                 }
-                writing=true;
-                var saved=await _store.WriteAsync(plan,ct);
-                writing=false;
+                var saved=await SendAsync(new(DocumentPhase.Document,plan.Original.Id),()=>_store.WriteAsync(plan,ct),ct);
                 core=true;
                 Adopt(saved,input);
                 // DS_doc уже зафиксирован. Перенос идентичности должен предшествовать любой отдельной фазе.
@@ -284,12 +317,12 @@ public sealed class DocumentSession<T> where T:class
             if (!signing) return Result(DocumentOutcome.Accepted);
             if (!Current() || Modified) return Result(DocumentOutcome.Partial,"Проверьте изменения перед подписью.");
             var signer=Source;
-            if (!signer.HasForm || !signer.Rights.Sign || !signer.Signs.Allows(kind))
-                throw new DocumentRuleException("Для сохранённой формы подпись недоступна.");
-            var choices=signer.Signs.Representatives;
-            int? selected=choices.Length==1 && choices[0].Id==signer.Actor ? signer.Actor :
-                await questions.ChooseRepresentativeAsync(choices,ct);
+            var decision=Signature(kind);
+            decision.Require();
+            var choices=decision.Candidates;
+            int? selected=decision.Choose ? await questions.ChooseRepresentativeAsync(choices,ct) : signer.Actor;
             if (selected==null || !Current()) return Result(DocumentOutcome.Cancelled);
+            Signature(kind,selected.Value).Require();
             var representative=choices.SingleOrDefault(x=>x.Id==selected)
                 ?? throw new DocumentRuleException("Не подтверждено представительство.");
             if (kind==SignatureKind.Final || changedTarget)
@@ -308,9 +341,8 @@ public sealed class DocumentSession<T> where T:class
                 if (!Current() || Modified) return Result(DocumentOutcome.Cancelled);
                 if (issues.FirstOrDefault(x=>x.Blocks) is {} problem) throw new DocumentRuleException(problem.Message);
             }
-            writing=true;
-            var updated=await _store.ChangeSignatureAsync(new(signer,kind,selected.Value,null,FinancialEffect.None),ct);
-            writing=false;
+            var updated=await SendAsync(new(DocumentPhase.Signing,signer.Id,EmployeeFor:selected.Value,Kind:kind),
+                ()=>_store.ChangeSignatureAsync(new(signer,kind,selected.Value,null,FinancialEffect.None),ct),ct);
             Adopt(updated,signer.Content);
             signed=true;
             if (rev!=Revision || Modified)
@@ -335,12 +367,11 @@ public sealed class DocumentSession<T> where T:class
         }
         catch (DocumentRuleException error)
         {
+            if (error.Revokes(Source.Id)) RevokeAccess();
             return Result(Pending && Source.Id>0 ? DocumentOutcome.Partial : DocumentOutcome.Refused,error.Message,error);
         }
         catch (Exception error)
         {
-            _unknown=error is DocumentWriteException write ? write.Uncertain :
-                writing && error is not SqlException { Number:229 or 230 };
             if (Unknown) return Result(DocumentOutcome.Unknown,"Результат операции неизвестен. Повтор записи заблокирован.",error);
             return Result(Pending && Source.Id>0 ? DocumentOutcome.Partial : DocumentOutcome.Refused,
                 error is OperationCanceledException ? "Действие прервано." : "Операция не выполнена.",error);
@@ -366,23 +397,46 @@ public sealed class DocumentSession<T> where T:class
             candidates=await _store.FindSimilarAsync(key,ct);
             if (candidates.Length>0)
             {
-                var choice=await questions.ChooseSimilarAsync(source.Id==0 ? candidates :
+                var transfer=source.Id==0 && !input.Links.Modified && !input.Sections.Modified;
+                var choice=await questions.ChooseSimilarAsync(transfer ? candidates :
                     [..candidates.Select(x=>x with { CanAttach=false })],ct);
                 if (!choice.HasValue) return null;
                 if (choice.Value!=0)
                 {
                     var selected=candidates.SingleOrDefault(x=>x.Id==choice && x.CanAttach);
-                    if (source.Id!=0 || selected==null || input.Links.Modified || input.Sections.Modified)
+                    if (!transfer || selected==null)
                         throw new DocumentRuleException("Недопустимая смена карточки.");
                     target=await _store.ReadAsync(choice.Value,ct);
                     target.Require(source.Type.Code,choice.Value,source.Actor);
                     if (!target.CanAttach || !source.Type.Same(target.Type) || target.Audit.HeaderUtc!=selected.Version)
                         throw new DocumentConflictException();
+                    var existing=target.Content.Header;
+                    var merged=existing;
+                    if (header.Description!=existing.Description)
+                    {
+                        var use=await questions.ChooseValueAsync(target.Id,"Описание документа в архиве",
+                            header.Description,existing.Description,target.Rights.Description,ct);
+                        if (!use.HasValue) return null;
+                        if (use.Value && !target.Rights.Description) throw new DocumentRuleException("Изменить описание нельзя.");
+                        if (use.Value) merged=merged with { Description=header.Description };
+                    }
+                    if (target.Type.HasName && header.Name!=existing.Name)
+                    {
+                        var use=await questions.ChooseValueAsync(target.Id,"Название документа",header.Name,existing.Name,true,ct);
+                        if (!use.HasValue) return null;
+                        if (use.Value) merged=merged with { Name=header.Name };
+                    }
+                    if (header.Date!=existing.Date)
+                    {
+                        var use=await questions.ChooseValueAsync(target.Id,"Дата документа",header.Date.ToString("dd.MM.yyyy"),
+                            existing.Date.ToString("dd.MM.yyyy"),!target.Type.AutoDate,ct);
+                        if (!use.HasValue) return null;
+                        if (use.Value && target.Type.AutoDate) throw new DocumentRuleException("Изменить дату нельзя.");
+                        if (use.Value) merged=merged with { Date=header.Date };
+                    }
                     if (!await questions.ConfirmAsync("Добавить электронную форму?",
                         $"Карточка №{target.Id}. {selected.Caption}",ct)) return null;
-                    input=input with { Links=target.Content.Links, Sections=target.Content.Sections,
-                        Header=target.Content.Header with { Description=target.Content.Header.Description.Length==0
-                            ? header.Description : target.Content.Header.Description } };
+                    input=input with { Links=target.Content.Links, Sections=target.Content.Sections, Header=merged };
                     values=Fields.Write(input.Body,target.Values);
                 }
             }

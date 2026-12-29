@@ -63,8 +63,21 @@ public sealed class DocumentWriteException(string message,bool uncertain,Excepti
 /// <summary>Вопросы без открытой транзакции. Решение принадлежит одному продолжению команды.</summary>
 public interface IDocumentQuestions
 {
+    /// <summary>Представление времени для согласия. Если у получателя нет зоны, UTC указан явно.</summary>
+    string EventTime(DateTime utc) => utc.ToString("dd.MM.yyyy HH:mm:ss 'UTC'",System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>Подтверждение существенного действия, отмена и закрытие равнозначны.</summary>
     Task<bool> ConfirmAsync(string title,string text,CancellationToken ct);
+    /// <summary>Выбор реквизита перед присоединением. Да — ввод, нет — архив, null — отмена всей команды.</summary>
+    async Task<bool?> ChooseValueAsync(int id,string field,string entered,string archived,bool mayTransfer,CancellationToken ct)
+    {
+        // Совместимость с получателями, умеющими только явно подтверждать один предложенный вариант.
+        bool transfer=mayTransfer && archived.Length==0;
+        var choice=transfer ? "Будет перенесено введённое значение." : "Останется значение карточки.";
+        return await ConfirmAsync($"Карточка №{id}. {field}",
+            $"Введено «{entered}». В карточке «{archived}». {choice}",ct) ? transfer : null;
+    }
+
     /// <summary>Возвращает ноль для нового документа, ключ выбранной карточки либо null при отмене.</summary>
     Task<int?> ChooseSimilarAsync(ImmutableArray<SimilarCard> candidates,CancellationToken ct);
     /// <summary>Возвращает выбранного сотрудника, без неявного перехода к актору.</summary>
@@ -98,18 +111,26 @@ public sealed record DocumentWrite<T> where T:class
     public ImmutableArray<SimilarCard> Candidates { get; }
 
     /// <summary>Проверяет право, версию и принадлежность в той же транзакции, что и запись.</summary>
-    public void Verify(DocumentSnapshot<T> current,DocumentDefinition<T> definition)
+    public DocumentContent<T> Verify(DocumentSnapshot<T> current,DocumentDefinition<T> definition)
     {
         current.Require(definition.Map.Type,Original.Id,Original.Actor);
-        if (!Original.SameVersion(current) || !current.Editable || !Input.Links.Matches(current.Content.Links) ||
-            !Input.Sections.Matches(current.Content.Sections))
+        if (!Original.SameVersion(current) || !current.Editable || !Input.Links.Matches(current.Content.Links))
             throw new DocumentConflictException();
+        Original.Content.Sections.RequireOrigin(Input.Sections);
         var binding=definition.Bind(current);
-        if (!binding.Write(Input.Body,current.Values).Same(Values) || binding.Missing(Input.Body).Any() ||
-            Input.Sections.Items.SelectMany(x=>x.Validate()).Any(x=>x.Blocks) || Input.Links.Validate().Any(x=>x.Blocks) ||
-            definition.Check?.Invoke(Input).Any(x=>x.Blocks)==true)
+        var checkedInput=Input with
+        {
+            Sections=current.Content.Sections.Apply(Input.Sections),
+            Links=current.Content.Links.RestoreInput(Input.Links.SaveInput())
+        };
+        if (!binding.Write(Input.Body,current.Values).Same(Values) || binding.Missing(checkedInput).Any() ||
+            checkedInput.Links.Validate().Any(x=>x.Blocks) || definition.Check?.Invoke(checkedInput).Any(x=>x.Blocks)==true)
             throw new DocumentRuleException("Не подтверждены реквизиты или позиции.");
+        if (current.Id>0 && !current.HasForm && !current.Rights.Description &&
+            Input.Header.Description!=current.Content.Header.Description)
+            throw new DocumentRuleException("Нет права изменять описание карточки.");
         Input.Header.Validate(current.Type,current.Id>0?current.Content.Header:null);
+        return checkedInput;
     }
 }
 
@@ -142,17 +163,14 @@ public sealed record SignatureWrite<T> where T:class
         current.Require(definition.Map.Type,Original.Id,Original.Actor);
         if (!Original.SameVersion(current) || !current.HasForm || !current.Rights.Sign)
             throw new DocumentConflictException();
+        definition.Decide(current,current.Content,Kind,EmployeeFor,RemoveId).Require();
         if (RemoveId is int id)
         {
             var row=current.Signs.RequireRemoval(current.Id,id);
             if (row.Fact.Kind!=Kind || row.Fact.EmployeeFor!=EmployeeFor || !Effect.Safe || !actual.Safe ||
                 !Effect.Transactions.SequenceEqual(actual.Transactions))
                 throw new DocumentConflictException();
-            return;
         }
-        if (!current.Signs.Allows(Kind) || !current.Signs.Representatives.Any(x=>x.Id==EmployeeFor) ||
-            definition.RestrictSign?.Invoke(current.Content,Kind)!=null)
-            throw new DocumentRuleException("Нет действующего права на выбранную подпись.");
     }
 }
 
@@ -204,6 +222,8 @@ public interface IDocumentCompanion<T> where T:class
     long AcceptedChanges => 0;
     /// <summary>Поля дополнительного ввода для временного черновика без полномочий или результатов операций.</summary>
     string? AdditionalInput => null;
+    /// <summary>Показывает предложенные значения без повторной отправки и без замены данных из БД.</summary>
+    IEnumerable<string> ForReview(string? input) => [];
     /// <summary>Восстановление только в проверенную область текущего экземпляра.</summary>
     Task RestoreInputAsync(string? input,CancellationToken ct) => Task.CompletedTask;
     /// <summary>Проверка целостности и доступности зависимых сведений перед основной записью.</summary>

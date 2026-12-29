@@ -64,6 +64,21 @@ public sealed class DocumentField<T> where T : class
     public static DocumentField<T> NonScalar(int id,int kind,FieldPurpose purpose,bool multiple=false) =>
         new(id,"",kind,purpose,multiple,null,-1,null,null,null);
 
+    internal string? SectionKey { get; private init; }
+    internal Func<DocumentContent<T>,bool>? HasValue { get; private init; }
+
+    /// <summary>Привязывает поле метаданных к конкретному ключу и CLR-типу полного набора.</summary>
+    public static DocumentField<T> Section<TRow>(int id,int kind,string key) where TRow:notnull =>
+        new(id,"",kind,FieldPurpose.Section,true,null,-1,null,null,null)
+        {
+            SectionKey=key,
+            HasValue=input=>!input.Sections.Get<TRow>(key).Rows.IsEmpty
+        };
+
+    /// <summary>Проекция не имеет физической колонки. Наличие значения определяет владелец расчёта.</summary>
+    public static DocumentField<T> Computed(int id,int kind,Func<DocumentContent<T>,bool> hasValue) =>
+        new(id,"",kind,FieldPurpose.Computed,false,null,-1,null,null,null) { HasValue=hasValue };
+
     internal void Check(DocumentFieldInfo info)
     {
         if (info.Column!=(_slot?.Name??"") || info.Kind!=_kind || info.Multiple!=_multiple ||
@@ -84,6 +99,8 @@ public sealed class DocumentField<T> where T : class
             throw new DocumentRuleException($"Слишком много десятичных знаков в поле {Id}.");
         return values.With(_slot.Name,raw);
     }
+
+    internal object? ReadInput(T body) => _get?.Invoke(body);
 
     internal bool Empty(T body) => _get!=null && _get(body) is null or "";
 }
@@ -139,6 +156,50 @@ public sealed class BoundDocumentMap<T> where T : class
     /// <summary>Скрытые непривязанные колонки остаются неизменными.</summary>
     public DocumentValues Write(T body,DocumentValues original) =>
         _fields.Aggregate(original,(values,field)=>field.Write(body,values));
+
+    internal void RequireComposition(DocumentDefinition<T> definition,DocumentContent<T> input)
+    {
+        var sections=_fields.Where(x=>x.Purpose==FieldPurpose.Section).ToArray();
+        var bases=_fields.Where(x=>x.Purpose==FieldPurpose.Basis).ToArray();
+        if (definition.Sections.Distinct().Count()!=sections.Length ||
+            !definition.Sections.Order(StringComparer.Ordinal).SequenceEqual(sections.Select(x=>x.SectionKey).Order(StringComparer.Ordinal)) ||
+            sections.Any(x=>string.IsNullOrWhiteSpace(x.SectionKey) || x.HasValue==null) ||
+            _fields.Any(x=>x.Purpose==FieldPurpose.Computed && x.HasValue==null) ||
+            definition.Bases.Length!=bases.Length ||
+            bases.Any(x=>definition.Bases.Count(b=>b.FieldId==x.Id && b.Multiple==Fields[x.Id].Multiple &&
+                b.AllowedTypes.Count>0 && b.AllowedTypes.All(id=>id>0))!=1) ||
+            !input.Links.Uses(definition.Bases))
+            throw new DocumentRuleException("Не подтверждены привязки секций, оснований или вычислений.");
+        // Проверяем тип и состав даже необязательных наборов до открытия формы.
+        foreach (var section in sections) _=section.HasValue!(input);
+    }
+
+    /// <summary>Проверяет обязательность всего агрегата по метаданным на момент команды.</summary>
+    public IEnumerable<int> Missing(DocumentContent<T> input)
+    {
+        foreach (var field in _fields.Where(x=>Fields[x.Id].Required))
+        {
+            var empty=field.Purpose switch
+            {
+                FieldPurpose.Value=>field.Empty(input.Body),
+                FieldPurpose.Basis=>!input.Links.Items.Any(x=>x.FieldId==field.Id),
+                _=>field.HasValue?.Invoke(input)!=true
+            };
+            if (empty) yield return field.Id;
+        }
+    }
+
+    /// <summary>Только объявленные поля ввода для сверки. Не раскрывает скрытые колонки полного вектора.</summary>
+    public IEnumerable<string> ForReview(T body)
+    {
+        foreach (var field in _fields.Where(x=>x.Purpose==FieldPurpose.Value))
+        {
+            var label=Fields[field.Id].Label;
+            var name=string.IsNullOrWhiteSpace(label) ? $"Реквизит №{field.Id}" : label;
+            var input=field.ReadInput(body);
+            yield return $"{name} — {input??"не заполнено"}";
+        }
+    }
 
     /// <summary>Коды незаполненных скалярных реквизитов.</summary>
     public IEnumerable<int> Missing(T body) => _fields.Where(x=>Fields[x.Id].Required && x.Empty(body)).Select(x=>x.Id);

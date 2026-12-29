@@ -82,12 +82,12 @@ public sealed partial class SqlDocumentStore<T>
     public Task<DocumentSnapshot<T>> WriteAsync(DocumentWrite<T> command,CancellationToken ct) =>
         RunAsync(command.Original,ct,async (db,tx,scope,current)=>
         {
-            command.Verify(current,_definition);
+            var input=command.Verify(current,_definition);
             if (command.Similarity is { } key &&
                 !command.Candidates.SequenceEqual(await SimilarAsync(db,tx,key,scope.Actor,ct)))
                 throw new DocumentConflictException();
             var id=current.Id;
-            var header=command.Input.Header;
+            var header=input.Header;
             if (command.SaveHeader)
             {
                 // Режим 2 назначает номер внутри sp_ДокументыДанные_InsUpd. При обновлении номер сохраняется.
@@ -99,7 +99,7 @@ public sealed partial class SqlDocumentStore<T>
                 id=await SaveHeaderAsync(db,tx,current.Id,Type,header,command.Values,ct);
             }
 
-            var links=command.Input.Links;
+            var links=input.Links;
             foreach(var removed in links.Removed)
             {
                 var visible=await db.ExecuteScalarWithSqlContextAsync<int>(new(SQLQueries.DocumentCheckBasis,
@@ -127,10 +127,14 @@ public sealed partial class SqlDocumentStore<T>
             List<RowReceipt> receipts=[];
             foreach (var section in _sections)
             {
-                var plan=command.Input.Sections.Items.Single(x=>x.Key==section.Key);
-                if (plan.Modified) receipts.AddRange(await section.WriteAsync(db,tx,id,scope.Actor,plan,ct));
+                var plan=input.Sections.Items.Single(x=>x.Key==section.Key);
+                if (!plan.Modified) continue;
+                var received=await section.WriteAsync(db,tx,id,scope.Actor,plan,ct);
+                if (received.Any(x=>x.Section!=section.Key))
+                    throw new DocumentRuleException("Источник вернул ключ другой секции.");
+                receipts.AddRange(received);
             }
-            var accepted=command.Input.Sections.Accept(id,receipts);
+            var accepted=input.Sections.Accept(id,receipts);
             var saved=await ReadSnapshotAsync(db,tx,scope,id,true,ct);
             var expected=links.Items.Select(x=>(x.FieldId,x.BasisId)).ToHashSet();
             if (!saved.HasForm || !saved.Values.Same(command.Values) || !accepted.Matches(saved.Content.Sections) ||
@@ -191,10 +195,11 @@ public sealed partial class SqlDocumentStore<T>
             return saved;
         });
 
-    private static async Task<FinancialEffect> EffectAsync(DbConnection db,DbTransaction? tx,int id,CancellationToken ct)
+    private async Task<FinancialEffect> EffectAsync(DbConnection db,DbTransaction? tx,int id,int actor,CancellationToken ct)
     {
         var values=await db.QueryWithSqlContextAsync<int>(new(SQLQueries.DocumentFinances,new{Id=id},tx,cancellationToken:ct));
-        return new(true,[..values],false);
+        var complete=_visibility!=null && await _visibility.IsCompleteAsync(db,tx,Type,id,actor,ct);
+        return new(complete,[..values],false);
     }
 
     /// <inheritdoc/>
@@ -203,7 +208,7 @@ public sealed partial class SqlDocumentStore<T>
         var current=await ReadAsync(original.Id,ct);
         if (!original.SameVersion(current)) throw new DocumentConflictException();
         return await _sources.Archive.RunDbAsync(SQLQueries.DocumentFinances,new { original.Id },
-            db=>EffectAsync(db,null,original.Id,ct));
+            db=>EffectAsync(db,null,original.Id,current.Actor,ct));
     }
 
     /// <inheritdoc/>
@@ -211,7 +216,7 @@ public sealed partial class SqlDocumentStore<T>
         RunAsync(command.Original,ct,async (db,tx,scope,current)=>
         {
             var effect=command.RemoveId!=null && command.Kind==SignatureKind.Final
-                ? await EffectAsync(db,tx,current.Id,ct) : FinancialEffect.None;
+                ? await EffectAsync(db,tx,current.Id,scope.Actor,ct) : FinancialEffect.None;
             command.Verify(current,_definition,effect);
             if (command.RemoveId is int id)
             {
