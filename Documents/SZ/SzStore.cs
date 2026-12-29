@@ -77,6 +77,8 @@ public sealed class Choice
 public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? Currency=null,int? Other=null,
     int? Kind=null,bool Payer=false,bool Government=false)
 {
+    /// <summary>Доступные узлы текущего шага сверки оплат.</summary>
+    public int[]? Members {get;init;}
     /// <summary>База для конвертации без промежуточного округления курса единицы.</summary>
     public decimal? Principal {get;init;}
     /// <summary>Режим пересчёта поручения из сохранённой редакции родителя.</summary>
@@ -97,6 +99,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     internal string Query => Source switch
     {
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
+        "cash-flow"=>SQLQueries.SzCashFlow,"advances"=>SQLQueries.SzAdvances,"fee"=>SQLQueries.SzFee,
         "passports"=>SQLQueries.SzPassports,"contract-lines"=>SQLQueries.SzContractLines,"invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
         "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
         "materials"=>SQLQueries.SzMaterials,"rate"=>SQLQueries.SzRate,
@@ -104,7 +107,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Conversion,FixedRate,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Conversion,FixedRate,Members,Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>
@@ -137,7 +140,7 @@ public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null
                 new {Actor=employee.Id,Id=id,Search="%"+search.Trim()+"%"},ct)];
         }
         await sources.Actor.CurrentAsync(ct);
-        var db=filter.Source switch { "working"=>sources.Users,"passports" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
+        var db=filter.Source switch { "working"=>sources.Users,"passports" or "cash-flow" or "advances" or "fee" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
         return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
     }
 

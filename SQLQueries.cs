@@ -252,6 +252,55 @@ public static class SQLQueries
         ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
         """;
 
+    internal const string SzFee = """
+        SELECT DISTINCT s.СуммаАбонентскойПлаты Amount
+        FROM dbo.vwДокументыДоговораОказанияУслуг s
+        JOIN dbo.vwДокументы d ON d.КодДокумента=s.КодДокументаДоговораОказанияУслуг
+        WHERE d.КодДокумента=@Manager AND s.СуммаАбонентскойПлаты>0
+        """;
+
+    internal const string SzAdvances = """
+        SELECT DISTINCT d.КодДокумента Id,d.КодТипаДокумента Kind,v.Money1 Amount,v.КодРесурса1 Currency
+        FROM dbo.vwДокументы c JOIN dbo.vwСвязиДокументов x ON x.КодДокументаОснования=c.КодДокумента
+        JOIN dbo.vwДокументы d ON d.КодДокумента=x.КодДокументаВытекающего
+        LEFT JOIN dbo.vwДокументыДанные v ON v.КодДокумента=d.КодДокумента
+        WHERE c.КодДокумента=@Manager AND d.ДатаДокумента<@Date AND d.КодТипаДокумента IN (2066,2259)
+          AND EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s WHERE s.КодДокумента=d.КодДокумента
+            AND s.КодПодписиДокумента>0 AND s.КодИзображенияДокумента IS NULL AND s.ТипПодписи=1)
+          AND NOT EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов y LEFT JOIN dbo.vwДокументы b
+            ON b.КодДокумента=y.КодДокументаОснования WHERE y.КодДокументаВытекающего=d.КодДокумента
+            AND (b.КодТипаДокумента IN (2078,2145,2176,2283,2284) OR b.КодДокумента IS NULL))
+        """;
+
+    internal const string SzCashFlow = """
+        SELECT DISTINCT d.КодДокумента Id,d.КодТипаДокумента Kind,v.Money1 Amount,v.КодРесурса1 Currency,
+            edge.ParentId Other,edge.Marker Special
+        FROM (
+            SELECT k.КодДокумента DocId,0 ParentId,0 Marker FROM dbo.vwДокументы k WHERE k.КодДокумента IN @Members
+            UNION ALL
+            SELECT n.КодДокумента,k.КодДокумента,
+                CASE WHEN k.КодТипаДокумента IN (2078,2145,2176) AND n.КодТипаДокумента IN (2283,2284)
+                    THEN 1 ELSE 0 END
+            FROM dbo.vwДокументы k
+            JOIN dbo.vwСвязиДокументов x ON k.КодДокумента IN (x.КодДокументаОснования,x.КодДокументаВытекающего)
+            JOIN dbo.vwДокументы n ON n.КодДокумента=CASE WHEN k.КодДокумента=x.КодДокументаОснования
+                THEN x.КодДокументаВытекающего ELSE x.КодДокументаОснования END
+            WHERE k.КодДокумента IN @Members AND (
+                k.КодТипаДокумента IN (2283,2284,2078,2145,2176) AND k.КодДокумента=x.КодДокументаОснования
+                    AND n.КодТипаДокумента IN (2066,2259)
+                OR k.КодТипаДокумента IN (2066,2259) AND k.КодДокумента=x.КодДокументаВытекающего
+                    AND n.КодТипаДокумента IN (2283,2284,2078,2145,2176)
+                OR k.КодТипаДокумента IN (2078,2145,2176) AND n.КодТипаДокумента IN (2283,2284))
+        ) edge JOIN dbo.vwДокументы d ON d.КодДокумента=edge.DocId
+        LEFT JOIN dbo.vwДокументыДанные v ON v.КодДокумента=d.КодДокумента
+        WHERE d.КодТипаДокумента IN (2283,2284,2078,2145,2176) OR
+          (d.КодТипаДокумента IN (2066,2259) AND EXISTS
+            (SELECT 1 FROM dbo.ПодписиДокументов s WHERE s.КодДокумента=d.КодДокумента AND s.КодПодписиДокумента>0
+               AND s.КодИзображенияДокумента IS NULL AND s.ТипПодписи=1)
+           AND NOT EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов l WHERE l.КодДокументаОснования=@Other
+               AND l.КодДокументаВытекающего=d.КодДокумента))
+        """;
+
     internal const string SzSchedule = """
         SELECT s.ДеньМесяцаПолученияДокументов Receipt,s.ДеньМесяцаОплатыПоДоговору Payment,
                s.СуммаАбонентскойПлаты Amount,ISNULL(s.ШаблонОписанияСлужебкиНаОплату,'') Description
