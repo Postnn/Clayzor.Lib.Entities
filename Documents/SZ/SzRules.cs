@@ -59,11 +59,23 @@ public static class SzRules
     /// <summary>Договор проверяется с учётом фактических сторон и представляемых лиц.</summary>
     public static void RequireAgreement(Commercial body,DateOnly date,Choice agreement)
     {
+        if(agreement.MissingBody)throw new DocumentRuleException("Электронная форма договора недоступна.");
         if(agreement.Manager!=(body.RecipientFor??body.Recipient) || agreement.Other!=(body.PayerFor??body.Payer))
             throw new DocumentRuleException("Стороны договора не совпадают с участниками платежа.");
         if(agreement.Starts.HasValue && date<DateOnly.FromDateTime(agreement.Starts.Value) ||
             agreement.Ends.HasValue && date>DateOnly.FromDateTime(agreement.Ends.Value))
             throw new DocumentRuleException("Договор не действует на дату платежа.");
+    }
+
+    /// <summary>Приложение 2324 может наследовать стороны договора. Чужие значения не заменяют его условия.</summary>
+    public static void RequireAttachment(Commercial body,DateOnly date,int? contract,Choice item)
+    {
+        if(item.Kind!=2324 || item.AgreementId==null || item.AgreementId!=contract || item.MissingBody)
+            throw new DocumentRuleException("Приложение не относится к выбранному договору или его форма недоступна.");
+        if(item.Other>0 && item.Other!=(body.PayerFor??body.Payer) || item.Manager>0 && item.Manager!=(body.RecipientFor??body.Recipient) ||
+            item.Starts is DateTime first && DateOnly.FromDateTime(first)>date ||
+            item.Ends is DateTime last && DateOnly.FromDateTime(last)<date)
+            throw new DocumentRuleException("Проверьте стороны и срок действия приложения.");
     }
 
     /// <summary>Маршрут мастера определяется счётом и территорией хранителя.</summary>
@@ -81,10 +93,7 @@ public static class SzRules
     /// <summary>Дата по коду относительно месяца услуги.</summary>
     public static DateOnly PaymentDay(DateOnly service,int code,Func<DateOnly,bool> businessDay)
     {
-        if (code/100 is <1 or >3 || code%100 is not (>=1 and <=31 or 99))
-            throw new DocumentRuleException("Проверьте код даты оплаты.");
-        var month=new DateOnly(service.Year,service.Month,1).AddMonths(code/100-2);
-        var date=month.AddDays(Math.Min(code%100,DateTime.DaysInMonth(month.Year,month.Month))-2);
+        var date=PaymentSchedule.Limit(service,code).AddDays(-1);
         for (int i=0;i<31;i++,date=date.AddDays(-1))
             if (businessDay(date)) return date;
         throw new DocumentRuleException("Не найден рабочий день.");
@@ -97,7 +106,25 @@ public static class SzRules
         var factor=mode switch { 0=>rate(date),1=>rate(date.AddDays(-1)),2=>value,_=>null };
         if (factor is not >0) throw new DocumentRuleException("Не указан курс валюты.");
         var converted=decimal.Round(amount*factor.Value,2,MidpointRounding.AwayFromZero);
-        return mode==2 ? converted : decimal.Round(converted*(1+(value??0)/100),2,MidpointRounding.AwayFromZero);
+        return mode==2 ? converted : AddPercent(converted,value);
+    }
+
+    private static decimal AddPercent(decimal converted,decimal? percent)=>
+        decimal.Round(converted*(1+(percent??0)/100),2,MidpointRounding.AwayFromZero);
+
+    /// <summary>Показывает курс единицы до четырёх знаков, но для суммы использует конвертацию всей базы.</summary>
+    public static async Task<(DateOnly Day,decimal Rate,decimal Total)> ConvertAsync(decimal amount,int currency,int mode,
+        decimal? value,DateOnly date,ISzDirectory directory,CancellationToken ct)
+    {
+        if(currency==183)return (date,1,amount);
+        if(mode==2)return (date,value??0,Rubles(amount,currency,mode,value,date,_=>null));
+        if(mode is not (0 or 1) || amount<=0)throw new DocumentRuleException("Проверьте сумму и режим конвертации.");
+        var day=mode==1?date.AddDays(-1):date;
+        var filter=new SzFilter("rate",day,Currency:currency){Principal=amount};
+        var facts=await directory.Find(filter,"",currency,ct);
+        if(facts is not [{Id:var key,Amount:decimal gross,Fraction:decimal factor}] || key!=currency || gross<=0 || factor<=0)
+            throw new DocumentRuleException("Курс или сумма на выбранную дату не подтверждены.");
+        return (day,factor,AddPercent(gross,value));
     }
 
     /// <summary>Включённый НДС. Отсутствие налога отлично от нулевой ставки.</summary>

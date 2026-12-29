@@ -25,7 +25,7 @@ public static class BasisImport
         async Task<Choice> Read(int id,int kind)
         {
             var docs=await directory.Find(filter,"",id,ct);
-            if(docs.Length!=1 || docs[0].Id!=id || docs[0].Kind!=kind)
+            if(docs.Length!=1 || docs[0].Id!=id || docs[0].Kind!=kind || docs[0].MissingBody)
                 throw new DocumentRuleException("Основание недоступно или не разрешено для этого поля.");
             return docs[0];
         }

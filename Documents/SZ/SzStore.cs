@@ -47,6 +47,14 @@ public sealed class Choice
     public string Number {get;init;}="";
     /// <summary>Особый режим номера контракта.</summary>
     public int? Special {get;init;}
+    /// <summary>Единственный доступный договор основания или приложения.</summary>
+    public int? AgreementId {get;init;}
+    /// <summary>Взаиморасчёты требуют уточнения по приложению.</summary>
+    public bool ByApplication {get;init;}
+    /// <summary>Подписал ли реализацию куратор договора лично или через представителя.</summary>
+    public bool? CuratorSigned {get;init;}
+    /// <summary>У доступной архивной карточки отсутствуют требуемые данные формы.</summary>
+    public bool MissingBody {get;init;}
     /// <summary>Корень допустимых статей выбранного договора.</summary>
     public int? SpecialBudget {get;init;}
     /// <summary>Тип основания.</summary>
@@ -69,6 +77,8 @@ public sealed class Choice
 public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? Currency=null,int? Other=null,
     int? Kind=null,bool Payer=false,bool Government=false)
 {
+    /// <summary>База для конвертации без промежуточного округления курса единицы.</summary>
+    public decimal? Principal {get;init;}
     /// <summary>Территория хранителя. 1 для РФ, −1 для других известных стран, 0 без ограничения.</summary>
     public int BankArea {get;init;}
     /// <summary>Проверять второе звено цепочки.</summary>
@@ -76,14 +86,14 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     internal string Query => Source switch
     {
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"currency"=>SQLQueries.SzCurrencies,
-        "invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
+        "passports"=>SQLQueries.SzPassports,"contract-lines"=>SQLQueries.SzContractLines,"invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
         "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
         "materials"=>SQLQueries.SzMaterials,"rate"=>SQLQueries.SzRate,
         "vat"=>SQLQueries.SzVat,"budget"=>SQLQueries.SzBudget,"basis"=>SQLQueries.SzBasis,
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>
@@ -91,6 +101,8 @@ public interface ISzDirectory
 {
     /// <summary>Повторный поиск ключа использует те же ограничения.</summary>
     Task<Choice[]> Find(SzFilter filter,string search,int? id,CancellationToken ct);
+    /// <summary>Единственное правило для связки договора с заявленным типом основания.</summary>
+    Task<PaymentSchedule?> ScheduleAsync(int contract,int kind,CancellationToken ct)=>Task.FromResult<PaymentSchedule?>(null);
     /// <summary>Разрешена работа с заявками в этом источнике.</summary>
     Task<bool> MayRequest(CancellationToken ct)=>Task.FromResult(false);
     /// <summary>Разрешено создание счёта у получателя.</summary>
@@ -114,8 +126,16 @@ public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null
                 new {Actor=employee.Id,Id=id,Search="%"+search.Trim()+"%"},ct)];
         }
         await sources.Actor.CurrentAsync(ct);
-        var db=filter.Source switch { "working"=>sources.Users,"invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
+        var db=filter.Source switch { "working"=>sources.Users,"passports" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
         return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
+    }
+
+    /// <inheritdoc/>
+    public async Task<PaymentSchedule?> ScheduleAsync(int contract,int kind,CancellationToken ct)
+    {
+        await sources.Actor.VerifyAsync(ct);
+        var rows=await sources.Archive.QueryRequiredAsync<PaymentSchedule>(SQLQueries.SzSchedule,new {contract,kind},ct);
+        return rows.SingleOrDefault();
     }
 
     /// <inheritdoc/>
@@ -191,8 +211,9 @@ public static class SzStore
             var mode=body is Domestic domestic?domestic.Mode:((Correspondent)(Memo)body).Mode;
             if(mode!=2)
             {
-                var rate=await Require(new("rate",mode==1?day.AddDays(-1):day,Currency:body.Currency),body.Currency);
-                if(rate.Fraction is not >0)throw new DocumentRuleException("Курс не получен.");
+                var rate=await Require(new SzFilter("rate",mode==1?day.AddDays(-1):day,Currency:body.Currency)
+                    {Principal=body.Amount},body.Currency);
+                if(rate.Fraction is not >0 || rate.Amount is not >0)throw new DocumentRuleException("Курс не получен.");
             }
         }
         if(body is Contributions fund && original.Content.Body is Contributions old && old.Distributed!=fund.Distributed)
@@ -209,11 +230,12 @@ public static class SzStore
             var field=body is Domestic?74:body is Correspondent?550:176;
             var filter=new SzFilter("basis",day,field,Other:original.Type.Code);
             var active=input.Links.Items.Where(x=>x.FieldId==field).ToDictionary(x=>x.BasisId);
-            foreach(var link in active.Values.Where(x=>x.Id==0 || BasisImport.Monetary(x.BasisType) && x.BasisType!=2070))
+            foreach(var link in active.Values.Where(x=>x.Id==0 || x.BasisType==2324 || BasisImport.Monetary(x.BasisType) && x.BasisType!=2070))
             {
                 var selected=await Require(filter,link.BasisId);
-                if(selected.Kind!=link.BasisType || selected.Kind==2070)
+                if(selected.Kind!=link.BasisType || selected.Kind==2070 || selected.MissingBody)
                     throw new DocumentRuleException("Сначала проверьте состав основания.");
+                if(selected.Kind==2324)SzRules.RequireAttachment(company,day,contract,selected);
                 if(BasisImport.Monetary(selected.Kind) && (selected.Currency!=company.Currency ||
                    selected.Manager!=(company.RecipientFor??company.Recipient) || selected.Other!=(company.PayerFor??company.Payer)))
                     throw new DocumentRuleException("Изменились условия расчёта по основанию.");

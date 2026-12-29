@@ -96,7 +96,25 @@ public static class Settlement
         return input with {Body=Rate(body,sets),Links=links,Sections=WithTotal(sets,body.Amount)};
     }
 
-    internal static T Rate<T>(T body,DocumentSections sets) where T:Memo
+    /// <summary>Автозаполнение только при однозначных ставках и подтверждённом распределении.</summary>
+    public static Allocation[] ContractVat(Choice[] lines,Choice[] rates,decimal gross)
+    {
+        if(lines.Length==0 || gross<=0 || lines.Length>1 && (lines.Any(x=>x.Amount is not >0) ||
+            lines.Sum(x=>x.Amount)!=gross))return [];
+        var result=new List<Allocation>();
+        foreach(var line in lines)
+        {
+            var options=rates.Where(x=>x.Fraction==line.Fraction).ToArray();
+            if(options.Length!=1 || options[0].Id<=0)return [];
+            var amount=lines.Length==1?gross:line.Amount!.Value;
+            if(decimal.Round(amount,2)!=amount)return [];
+            result.Add(new(options[0].Id,amount,SzRules.Included(amount,line.Fraction)));
+        }
+        return [..result];
+    }
+
+    /// <summary>Согласует единственную ставку с составом. Самостоятельной секции НДС у валютной оплаты нет.</summary>
+    public static T Rate<T>(T body,DocumentSections sets) where T:Memo
     {
         if(body is CurrencyTransfer)return body;
         var rows=sets.Get<Allocation>("vat").Rows;

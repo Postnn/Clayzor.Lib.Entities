@@ -99,7 +99,8 @@ public static class SQLQueries
         """;
 
     internal const string SzRate = """
-        SELECT @Currency Id,dbo.fn_MoneyConverter(@Currency,183,1,@Date,4) Fraction
+        SELECT @Currency Id,dbo.fn_MoneyConverter(@Currency,183,1,@Date,4) Fraction,
+               CASE WHEN @Principal IS NOT NULL THEN dbo.fn_MoneyConverter(@Currency,183,@Principal,@Date,2) END Amount
         """;
 
     internal const string SzNewAccount = """
@@ -210,19 +211,57 @@ public static class SQLQueries
                AND l.КодПоляДокумента=CASE @Type WHEN 2294 THEN 74 WHEN 2327 THEN 550 WHEN 2295 THEN 176 END)
         """;
 
+    internal const string SzPassports = """
+        SELECT DISTINCT TOP (2) d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Title
+        FROM dbo.vwДокументы a
+        JOIN dbo.vwСвязиДокументов x ON x.КодДокументаОснования=a.КодДокумента
+        JOIN dbo.vwДокументы d ON d.КодДокумента=x.КодДокументаВытекающего
+        WHERE a.КодДокумента=@Manager AND d.КодТипаДокумента=2166
+        ORDER BY d.КодДокумента
+        """;
+
     internal const string SzBasis = """
         SELECT TOP (60) d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Number,v.Int7 Special,
-               d.НомерДокумента+' '+d.НазваниеДокумента Title,v.Money1 Amount,
-               CASE WHEN @Manager IN (63,549,175) THEN v.КодРесурса2 ELSE v.КодРесурса1 END Currency,
+               ISNULL(d.НомерДокумента,'')+' '+ISNULL(d.НазваниеДокумента,'') Title,v.Money1 Amount,
+               CASE WHEN @Manager IN (63,549,175) OR d.КодТипаДокумента=2324 THEN v.КодРесурса2 ELSE v.КодРесурса1 END Currency,
+               CASE WHEN v.КодДокумента IS NULL AND (leaf.НаличиеФормы>=1 OR @Manager IN (63,549,175)) THEN 1 ELSE 0 END MissingBody,
+               CASE WHEN @Manager IN (63,549,175) AND v.Int1=1 THEN 1 ELSE 0 END ByApplication,
+               origin.ContractId AgreementId,
+               CASE WHEN d.КодТипаДокумента IN (2078,2145,2176) AND cv.КодСотрудника1>0 THEN
+                    CASE WHEN EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s
+                        WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL
+                          AND (s.КодСотрудника=cv.КодСотрудника1 OR s.КодСотрудникаЗА=cv.КодСотрудника1))
+                    THEN 1 ELSE 0 END END CuratorSigned,
                v.КодСклада1 Bank,v.Дата2 Starts,v.Дата3 Ends,v.КодСтатьиБюджета SpecialBudget,
                v.КодЛица1 Manager,v.КодЛица2 Other,p.КодТерритории Country,d.ДатаДокумента Stamp
-        FROM dbo.vwДокументы d JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
+        FROM dbo.vwДокументы d LEFT JOIN dbo.vwДокументыДанные v ON d.КодДокумента=v.КодДокумента
         LEFT JOIN Справочники.dbo.vwЛица p ON p.КодЛица=v.КодЛица1
+        OUTER APPLY (SELECT CASE WHEN COUNT(*)=1 THEN MAX(a.КодДокумента) END ContractId
+            FROM dbo.vwСвязиДокументов x LEFT JOIN dbo.vwДокументы a ON a.КодДокумента=x.КодДокументаОснования
+            WHERE x.КодДокументаВытекающего=d.КодДокумента AND x.КодПоляДокумента=CASE d.КодТипаДокумента
+                WHEN 2078 THEN 584 WHEN 2145 THEN 707 WHEN 2176 THEN 1353 WHEN 2283 THEN 119 WHEN 2324 THEN 677
+                WHEN 2070 THEN 442 WHEN 2071 THEN 1146 WHEN 2284 THEN 1196 END) origin
+        LEFT JOIN dbo.vwДокументыДанные cv ON cv.КодДокумента=origin.ContractId
         """ + " " + SzBasisJoin + """
         WHERE (@Id IS NULL OR d.КодДокумента=@Id)
           AND (@Id IS NOT NULL OR d.НомерДокумента LIKE @Search OR d.НазваниеДокумента LIKE @Search)
           AND l.КодТипаДокументаВытекающего=@Other AND l.КодПоляДокумента=@Manager
         ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    internal const string SzSchedule = """
+        SELECT s.ДеньМесяцаПолученияДокументов Receipt,s.ДеньМесяцаОплатыПоДоговору Payment,
+               s.СуммаАбонентскойПлаты Amount,ISNULL(s.ШаблонОписанияСлужебкиНаОплату,'') Description
+        FROM dbo.ДокументыДоговораОказанияУслуг s
+        JOIN dbo.vwДокументы d ON d.КодДокумента=s.КодДокументаДоговораОказанияУслуг
+        JOIN dbo.vwДокументыДанные v ON v.КодДокумента=d.КодДокумента
+        WHERE d.КодДокумента=@Contract AND s.КодТипаДокументаОснованияАвтооплаты=@Kind
+        """;
+
+    internal const string SzContractLines = """
+        SELECT x.КодПозицииДоговора Id,x.Сумма Amount,CAST(x.СтавкаНДС AS decimal(19,8)) Fraction
+        FROM dbo.vwПозицииДоговоров x JOIN dbo.vwДокументы d ON x.КодДокумента=d.КодДокумента
+        WHERE d.КодДокумента=@Manager ORDER BY x.КодПозицииДоговора
         """;
 
     internal const string SzPriorCommercial = """
