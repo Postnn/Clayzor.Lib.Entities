@@ -409,7 +409,7 @@ public static class SQLQueries
                 FROM Area a LEFT JOIN Area parentRow ON parentRow.Id=a.Parent AND parentRow.L<a.L AND parentRow.R>a.R
             ), Hits AS (
                 SELECT {limit} n.Id,n.L,COUNT(*) OVER() Total FROM Nodes n WHERE ({target})
-                {(mode == BudgetLines.BudgetLineRead.Filter ? "ORDER BY n.L" : "")}
+                {(mode is BudgetLines.BudgetLineRead.Filter or BudgetLines.BudgetLineRead.Parents ? "ORDER BY n.L" : "")}
             )
             SELECT n.*, CAST(CASE WHEN m.Id IS NULL THEN 0 ELSE 1 END AS bit) Match, m.Total,
               CAST(CASE WHEN EXISTS (SELECT 1 FROM Nodes c WHERE c.VisibleParent=n.Id) THEN 1 ELSE 0 END AS bit) HasChildren
@@ -451,10 +451,17 @@ public static class SQLQueries
                 """,
             BudgetLines.BudgetLineAction.Move => "UPDATE dbo.vwСтатьиБюджета SET Parent=@Parent WHERE КодСтатьиБюджета=@Id;",
             BudgetLines.BudgetLineAction.Reorder => """
-                IF @AppendAfterEnd=1
+                IF @UseNextPosition=1
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@Id;
+                ELSE IF @AppendAfterEnd=1
                 BEGIN
                     UPDATE dbo.vwСтатьиБюджета SET Parent=@DropId WHERE КодСтатьиБюджета=@Id;
                     UPDATE dbo.vwСтатьиБюджета SET Parent=@OldParent WHERE КодСтатьиБюджета=@Id;
+                END
+                ELSE IF @After=1
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET L=@DropL WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@DropId;
                 END
                 ELSE
                     UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@Id;
@@ -504,10 +511,7 @@ public static class SQLQueries
                   SELECT 1 FROM dbo.vwСтатьиБюджета p LEFT JOIN dbo.vwСтатьиБюджета a ON a.КодСтатьиБюджета=p.Parent
                   WHERE p.КодСтатьиБюджета=@Result AND p.СтатьяБюджета=@Name
                    AND ISNULL(p.Parent,0)=ISNULL(@Parent,0) AND p.R>p.L
-                   AND (p.Parent IS NULL OR (a.L<p.L AND a.R>p.R))
-                   AND (@Sorting=0 OR p.L<>@L AND EXISTS (SELECT 1 FROM dbo.vwСтатьиБюджета t
-                     WHERE t.КодСтатьиБюджета=@Target AND
-                        ((@L<@TargetL AND p.L>t.R) OR (@L>@TargetL AND p.R<t.L))))))
+                   AND (p.Parent IS NULL OR (a.L<p.L AND a.R>p.R))))
                 RAISERROR(N'Результат операции не подтверждён.',16,1);
               IF @Deleting=1 AND EXISTS(SELECT 1 FROM dbo.vwСтатьиБюджета WHERE КодСтатьиБюджета=@Result)
                 RAISERROR(N'Удаление не подтверждено.',16,1);

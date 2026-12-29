@@ -99,6 +99,8 @@ public sealed record BudgetLineChange(BudgetLineAction Action, BudgetLine? Origi
     public bool AppendAfterEnd { get; init; }
     /// <summary>Позиция следующего соседа для вставки после drop-узла.</summary>
     public int? PositionL { get; init; }
+    /// <summary>Использовать L следующего соседа вместо обмена или reparent.</summary>
+    public bool UseNextPosition { get; init; }
 
     /// <summary>Проверяет структуру команды до SQL; сервер повторяет проверку под блокировками.</summary>
     public void Validate(BudgetLineRights rights, int? rootId)
