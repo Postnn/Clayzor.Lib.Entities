@@ -50,7 +50,7 @@ public sealed partial class DocumentSession<T> where T:class
     public void BlockUncertain(DocumentPending pending)
     {
         if (!Enum.IsDefined(pending.Phase) || pending.Target<0 || Source.Id!=0 && pending.Target!=Source.Id ||
-            pending.Phase!=DocumentPhase.Document && pending.Target<=0)
+            pending.Phase!=DocumentPhase.Document && Source.Id==0)
             throw new DocumentConflictException();
         _uncertain??=pending;
     }

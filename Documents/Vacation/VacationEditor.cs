@@ -143,9 +143,14 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
     private sealed record DraftRows(bool Manual,DraftRow[] Rows,DraftRow? Proposed=null,bool Removing=false);
 
     /// <inheritdoc/>
+    public Task<bool> CanRetainAsync(CancellationToken ct) =>
+        Roster.HasReadAccess ? _replacements.CanReadAsync(ct) : Task.FromResult(true);
+
+    /// <inheritdoc/>
     public IEnumerable<string> ForReview(string? input)
     {
-        if (input==null || System.Text.Json.JsonSerializer.Deserialize<DraftRows>(input) is not {} saved) yield break;
+        if (Roster.Warning!=null || input==null ||
+            System.Text.Json.JsonSerializer.Deserialize<DraftRows>(input) is not {} saved) yield break;
         static string Describe(DraftRow row) =>
             $"сотрудник №{row.Employee}, заместитель №{row.Deputy}, с {row.First:dd.MM.yyyy} по {row.Last:dd.MM.yyyy}. {row.Notes}";
         if (saved.Proposed is {} value)
@@ -154,7 +159,19 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
             var key=value.Id.HasValue ? $" №{value.Id}" : "";
             yield return $"{change} замещение{key} — {Describe(value)}";
         }
-        foreach(var row in saved.Rows) yield return $"Замещение — {Describe(row)}";
+        foreach(var row in saved.Rows)
+        {
+            // До ответа источника очередь ещё считает отправляемую строку ожидающей.
+            var outcome=Session.PendingWrite is { Phase:DocumentPhase.Related } pending && pending.LocalRow==row.LocalId
+                ? ReplacementState.Unknown : row.State;
+            var state=outcome switch
+            {
+                ReplacementState.Unknown=>"результат неизвестен",
+                ReplacementState.Rejected=>"отклонено",
+                _=>"ожидает отправки"
+            };
+            yield return $"Замещение ({state}) — {Describe(row)}";
+        }
     }
 
     /// <inheritdoc/>
@@ -176,6 +193,7 @@ public sealed class VacationEditor : IDocumentCompanion<VacationBody>
         _manual=saved.Manual;
         ReturnDay=(await VacationPeriod.CalculateAsync(_calendar,VacationDefinition.Region(Company),b,PeriodChange.Open,ct)).ReturnDay;
         var rights=await _replacements.ReadAsync(CurrentUser.Id,Session.Source.Id,b.EmployeeId,ct);
+        if (!rights.CanRead && saved.Rows.Length>0) throw new DocumentConflictException();
         Roster.SetAccess(rights.Access);
         var rows=new List<VacationReplacement>();
         foreach (var row in saved.Rows)

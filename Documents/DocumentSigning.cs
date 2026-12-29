@@ -45,7 +45,7 @@ public sealed partial class DocumentDefinition<T> where T:class
         // До первого commit нет ни кода карточки, ни выхода процедуры. Предлагается только сохранение с продолжением.
         if (source.Id==0 ? !source.Rights.Create || employeeFor.HasValue :
             !source.HasForm || !source.Rights.Sign || !source.Signs.Allows(kind))
-            return SignatureDecision.Denied("Нет допуска к подписи.");
+            return SignatureDecision.Denied(kind==SignatureKind.Final ? "Нет допуска к завершению." : "Нет допуска к подписи.");
         if (RestrictSign?.Invoke(content,kind) is {} problem) return SignatureDecision.Denied(problem);
         if (source.Id==0) return new([],false,null);
         var operation=kind==SignatureKind.Final ? DocumentIntent.Finish : DocumentIntent.Sign;

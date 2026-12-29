@@ -38,6 +38,10 @@ public sealed class SqlVacationReplacements(DocumentSources sources,IDocumentSto
     }
 
     /// <inheritdoc/>
+    public async Task<bool> CanReadAsync(CancellationToken ct) =>
+        (await TablePermissions.ReadAsync(sources.Users,Table,ct)).CanSelect;
+
+    /// <inheritdoc/>
     public async Task<ReplacementSnapshot> ReadAsync(int actor,int documentId,int? employeeId,CancellationToken ct)
     {
         if (actor<=0 || documentId<0) throw new DocumentRuleException("Не определён контекст замещения.");

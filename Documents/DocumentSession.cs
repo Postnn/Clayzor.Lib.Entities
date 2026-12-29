@@ -86,8 +86,13 @@ public sealed partial class DocumentSession<T> where T:class
     public ImmutableArray<DocumentIssue> Issues { get; private set; } = [];
 
     /// <summary>Одинаковая политика типа при построении команды, согласии и исполнении.</summary>
-    public SignatureDecision Signature(SignatureKind kind,int? employeeFor=null,int? removeId=null) =>
-        _definition.Decide(Source,Input,kind,employeeFor,removeId);
+    public SignatureDecision Signature(SignatureKind kind,int? employeeFor=null,int? removeId=null)
+    {
+        var decision=_definition.Decide(Source,Input,kind,employeeFor,removeId);
+        if (decision.Allowed && removeId.HasValue && kind==SignatureKind.Final && !_store.CanVerifyFinancialEffects)
+            return SignatureDecision.Denied("Невозможно подтвердить полноту сведений о финансовых последствиях.");
+        return decision;
+    }
 
     /// <summary>Регистрирует изменение полей как одну ревизию, включая зависимые вычисления.</summary>
     public void Change(DocumentContent<T> value)
@@ -132,7 +137,12 @@ public sealed partial class DocumentSession<T> where T:class
     }
 
     /// <summary>Сигнал извне не переносит значения полей или авторизацию.</summary>
-    public void SetConflict() { Conflict=true; _revision++; }
+    public void SetConflict()
+    {
+        if (Conflict) return;
+        Conflict=true;
+        _revision++;
+    }
     /// <summary>После подтверждённой записи доступно только повторное чтение.</summary>
     public void ReadFailed() => NeedsRead=true;
 
@@ -379,6 +389,24 @@ public sealed partial class DocumentSession<T> where T:class
         finally { Volatile.Write(ref _busy,0); }
     }
 
+    // Показываем результат по перечитанной карточке, независимо от краткой подписи кандидата.
+    private static string NumberOnAttachment(DocumentHeader input,DocumentHeader archive)
+    {
+        var result=archive.Choice switch
+        {
+            NumberChoice.Text=>$"«{archive.Number}»",
+            NumberChoice.Generate=>"назначается автоматически",
+            _=>"без номера"
+        };
+        var difference=(input.Number,input.Choice)==(archive.Number,archive.Choice) ? "" : input.Choice switch
+        {
+            NumberChoice.Text=>$"Введённый номер «{input.Number}» не переносится. ",
+            NumberChoice.Generate=>"Новый номер не запрашивается. ",
+            _=>"При вводе выбран вариант «без номера». "
+        };
+        return $"{difference}Номер после присоединения — {result}.";
+    }
+
     private async Task<DocumentWrite<T>?> PrepareAsync(DocumentSnapshot<T> source,DocumentContent<T> input,
         IDocumentQuestions questions,CancellationToken ct)
     {
@@ -435,7 +463,7 @@ public sealed partial class DocumentSession<T> where T:class
                         if (use.Value) merged=merged with { Date=header.Date };
                     }
                     if (!await questions.ConfirmAsync("Добавить электронную форму?",
-                        $"Карточка №{target.Id}. {selected.Caption}",ct)) return null;
+                        $"Карточка №{target.Id}. {selected.Caption}. {NumberOnAttachment(header,existing)}",ct)) return null;
                     input=input with { Links=target.Content.Links, Sections=target.Content.Sections, Header=merged };
                     values=Fields.Write(input.Body,target.Values);
                 }

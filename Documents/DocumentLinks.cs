@@ -70,9 +70,18 @@ public sealed class DocumentLinks
         Items=rows;
     }
 
+    // Старые неоднозначные связи нельзя молча заменить первой попавшейся записью.
+    internal void RequireCardinality()
+    {
+        foreach (var rule in _rules.Values)
+            if (!rule.Multiple && Items.Where(x=>x.FieldId==rule.FieldId).Skip(1).Any())
+                throw new FormatException($"Поле основания №{rule.FieldId} допускает один документ. В архиве найдено несколько оснований. Сверьте связи карточки.");
+    }
+
     /// <summary>Подставляет только выбранное поле. Возврат старого основания сохраняет ключ и оба порядка.</summary>
     public DocumentLinks Set(int field,params BasisChoice[] choices)
     {
+        RequireCardinality();
         if (!Complete || !_rules.TryGetValue(field,out var rule) || !rule.Multiple && choices.Length>1 ||
             choices.DistinctBy(x=>x.Id).Count()!=choices.Length || choices.Any(x=>x.Id<=0 || x.Id==DocumentId ||
                 !rule.AllowedTypes.Contains(x.Type)))
@@ -92,6 +101,14 @@ public sealed class DocumentLinks
     public Dictionary<int,BasisChoice[]> SaveInput() =>
         Added.Concat(Removed).Where(x=>x.FieldId.HasValue).Select(x=>x.FieldId!.Value).Distinct().ToDictionary(
             key=>key,key=>Items.Where(x=>x.FieldId==key).Select(x=>new BasisChoice(x.BasisId,x.BasisType)).ToArray());
+
+    /// <summary>Для сверки доступны только основания, объявленные на этой форме.</summary>
+    public IEnumerable<string> ForReview(IReadOnlyDictionary<int,BasisChoice[]> choices)
+    {
+        foreach (var (key,values) in choices)
+            if (_rules.TryGetValue(key,out var rule) && values.All(x=>x.Id>0 && rule.AllowedTypes.Contains(x.Type)))
+                yield return $"Основания поля №{key} — {(values.Length==0 ? "снять" : string.Join(", ",values.Select(x=>x.Id)))}";
+    }
 
     /// <summary>Не переносит разрешения и ключи связей из сохранённого ввода.</summary>
     public DocumentLinks RestoreInput(IReadOnlyDictionary<int,BasisChoice[]> choices) =>

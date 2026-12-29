@@ -17,6 +17,9 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     private readonly ISqlFinancialVisibility? _visibility;
     private int Type => _definition.Map.Type;
 
+    /// <inheritdoc/>
+    public bool CanVerifyFinancialEffects => _visibility!=null;
+
     /// <summary>Без позиций не выполняются обращения к таблицам позиций.</summary>
     public SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition) : this(sources,definition,[]) { }
 

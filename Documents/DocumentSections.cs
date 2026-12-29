@@ -30,6 +30,10 @@ public sealed record DocumentIssue(string Path, string Message, bool Blocks = tr
 public sealed record RowChange<T>(DocumentRow<T>? Before, DocumentRow<T>? After, int? Index)
     where T : notnull;
 
+/// <summary>Описание для сверки. Только явно перечисленные открытые значения строки и названия полей ввода.</summary>
+public sealed record DocumentSectionReview<T>(string Title,Func<T,string> Describe,Func<string,string?>? Column=null)
+    where T : notnull;
+
 /// <summary>Инвариантное представление ключа запланированного изменения, без данных строки.</summary>
 public sealed record RowAddress(string Section,int Owner,Guid LocalId,int? Key,bool Deleted);
 
@@ -65,6 +69,7 @@ internal interface ISectionSource
     bool Owns(IDocumentSection values);
     IDocumentSection Apply(IDocumentSection values);
     IEnumerable<(string Path,Guid Local,string Column)> Cells();
+    IEnumerable<string> ForReview(string? input,IReadOnlyDictionary<string,string> raw);
 }
 
 /// <summary>Типизированный набор позиций. Сортировка и фильтр в представлении не меняют его состав.</summary>
@@ -77,6 +82,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     private readonly object _origin=new();
     private readonly Func<RowChange<T>,string?>? _checkChange;
     private readonly ImmutableArray<string> _columns;
+    private readonly DocumentSectionReview<T>? _review;
     private ImmutableArray<DocumentRow<T>> _original { get; init; }
 
     /// <summary>Ключ набора в документе.</summary>
@@ -100,7 +106,8 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     /// <summary>Проверяет принадлежность и ключи до показа содержимого.</summary>
     public DocumentSection(string key, int documentId, SectionState state, IEnumerable<DocumentRow<T>> rows,
         Func<T,T,bool>? same=null, Func<T,string>? unique=null, Func<T,string?>? validate=null, bool ordered=false,
-        Func<RowChange<T>,string?>? checkChange=null,ImmutableArray<string> inputColumns=default)
+        Func<RowChange<T>,string?>? checkChange=null,ImmutableArray<string> inputColumns=default,
+        DocumentSectionReview<T>? review=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         Key=key;
@@ -112,6 +119,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
         _validate=validate;
         _ordered=ordered;
         _checkChange=checkChange;
+        _review=review;
         _columns=inputColumns.IsDefault ? [] : inputColumns;
         if (_columns.Any(string.IsNullOrWhiteSpace) || _columns.Distinct().Count()!=_columns.Length)
             throw new DocumentRuleException("Не подтверждены колонки ввода секции.");
@@ -135,6 +143,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
         _ordered=source._ordered;
         _checkChange=source._checkChange;
         _columns=source._columns;
+        _review=source._review;
         _origin=source._origin;
     }
 
@@ -265,6 +274,35 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
     public IDocumentSection RestoreInput(string input) =>
         Restore(JsonSerializer.Deserialize<Draft>(input) ?? throw new DocumentConflictException());
 
+    IEnumerable<string> ISectionSource.ForReview(string? input,IReadOnlyDictionary<string,string> raw)
+    {
+        if (_review==null || State!=SectionState.Complete) yield break;
+        // Архив уже мог перейти на другую версию. Строим план на прежнем основании только для
+        // вывода. Сам этот набор не имеет общего происхождения с редактируемыми данными сессии.
+        var local=this;
+        if (input!=null)
+        {
+            var draft=JsonSerializer.Deserialize<Draft>(input)??throw new DocumentConflictException();
+            if (draft.Owner!=DocumentId || draft.Key!=Key || draft.Source==null) throw new DocumentConflictException();
+            local=new DocumentSection<T>(Key,DocumentId,State,draft.Source,_same,_unique,_validate,
+                _ordered,_checkChange,_columns,_review).Restore(draft);
+        }
+        string Address(DocumentRow<T> row) => row.Id is int id ? $"строка {id}" : $"новая строка {local.Index(row.LocalId)+1}";
+        foreach(var change in local.Plan())
+        {
+            var row=(change.After??change.Before)!;
+            var action=change.Before==null ? "добавление" : change.After==null ? "удаление" :
+                _same(change.Before.Data,change.After.Data) ? "перемещение" : "изменение";
+            var position=change.Index is int i ? $", позиция {i+1}" : "";
+            yield return $"{_review.Title}, {Address(row)}, {action}{position}, {_review.Describe(row.Data)}";
+        }
+        if (_review.Column==null || raw.Count==0) yield break;
+        foreach(var row in local.Rows)
+            foreach(var column in _columns)
+                if (raw.TryGetValue(CellKey(row,column),out var text) && _review.Column(column) is {} label)
+                    yield return $"{_review.Title}, {Address(row)}, непринятый ввод ({label}) — {text}";
+    }
+
     private DocumentSection<T> Restore(Draft draft)
     {
         if (State!=SectionState.Complete || draft.Key!=Key || draft.Owner!=DocumentId ||
@@ -306,7 +344,7 @@ public sealed class DocumentSection<T> : IDocumentSection,ISectionSource where T
             if (saved.Id<=0 || row.Id!=null && row.Id!=saved.Id)
                 throw new DocumentRuleException("Не подтверждён ключ позиции.");
             return row with { DocumentId=documentId, Id=saved.Id, Version=saved.Version };
-        }),_same,_unique,_validate,_ordered,_checkChange,_columns);
+        }),_same,_unique,_validate,_ordered,_checkChange,_columns,_review);
     }
 }
 
@@ -372,6 +410,10 @@ public sealed class DocumentSections
 
     /// <summary>Сохраняет только изменённые полные наборы.</summary>
     public Dictionary<string,string> SaveInput() => Items.Where(x=>x.Modified).ToDictionary(x=>x.Key,x=>x.SaveInput());
+
+    /// <summary>Проекция неизвестной операции по правилам текущей формы. Не возвращает строки для записи.</summary>
+    public IEnumerable<string> ForReview(IReadOnlyDictionary<string,string> drafts,IReadOnlyDictionary<string,string> raw) =>
+        Items.SelectMany(section=>((ISectionSource)section).ForReview(drafts.GetValueOrDefault(section.Key),raw));
 
     /// <summary>Восстанавливает наборы на проверенном исходном снимке.</summary>
     public DocumentSections RestoreInput(IReadOnlyDictionary<string,string> drafts)

@@ -55,7 +55,8 @@ public static class VacationDefinition
     {
         static DocumentField<VacationBody> Field<T>(ПоляДокументов id,string column,ТипыПолей kind,
             Func<VacationBody,T> read,Func<VacationBody,T,VacationBody> write) =>
-            DocumentField<VacationBody>.Bind((int)id,column,(int)kind,read,write,id!=ПоляДокументов.Лицо_сотрудника);
+            DocumentField<VacationBody>.Bind((int)id,column,(int)kind,read,write,id!=ПоляДокументов.Лицо_сотрудника,
+                review:id!=ПоляДокументов.Лицо_сотрудника);
 
         return new(new DocumentMap<VacationBody>(Code,()=>new(),
             Field(ПоляДокументов.От_работника,"КодСотрудника1",ТипыПолей.Выбор_сотрудника,x=>x.EmployeeId,(x,v)=>x with { EmployeeId=v }),

@@ -57,8 +57,10 @@ public sealed class DocumentField<T> where T : class
 
     /// <summary>Задаёт обе стороны привязки через одно проверенное имя.</summary>
     public static DocumentField<T> Bind<TValue>(int id,string column,int kind,Func<T,TValue> get,
-        Func<T,TValue,T> set,bool? required=null,int scale=-1) =>
-        new(id,column,kind,FieldPurpose.Value,false,required,scale,typeof(TValue),x=>get(x),(x,v)=>set(x,(TValue)v!));
+        Func<T,TValue,T> set,bool? required=null,int scale=-1,bool review=false) =>
+        new(id,column,kind,FieldPurpose.Value,false,required,scale,typeof(TValue),x=>get(x),(x,v)=>set(x,(TValue)v!)) { Review=review };
+
+    internal bool Review { get; private init; }
 
     /// <summary>Явно объявляет основание, позиции или вычисляемый реквизит.</summary>
     public static DocumentField<T> NonScalar(int id,int kind,FieldPurpose purpose,bool multiple=false) =>
@@ -170,6 +172,7 @@ public sealed class BoundDocumentMap<T> where T : class
                 b.AllowedTypes.Count>0 && b.AllowedTypes.All(id=>id>0))!=1) ||
             !input.Links.Uses(definition.Bases))
             throw new DocumentRuleException("Не подтверждены привязки секций, оснований или вычислений.");
+        input.Links.RequireCardinality();
         // Проверяем тип и состав даже необязательных наборов до открытия формы.
         foreach (var section in sections) _=section.HasValue!(input);
     }
@@ -190,14 +193,21 @@ public sealed class BoundDocumentMap<T> where T : class
     }
 
     /// <summary>Только объявленные поля ввода для сверки. Не раскрывает скрытые колонки полного вектора.</summary>
-    public IEnumerable<string> ForReview(T body)
+    public IEnumerable<string> ForReview(T body,Func<int,string?>? raw=null)
     {
-        foreach (var field in _fields.Where(x=>x.Purpose==FieldPurpose.Value))
+        foreach (var field in _fields.Where(x=>x.Review))
         {
             var label=Fields[field.Id].Label;
             var name=string.IsNullOrWhiteSpace(label) ? $"Реквизит №{field.Id}" : label;
-            var input=field.ReadInput(body);
-            yield return $"{name} — {input??"не заполнено"}";
+            var value=field.ReadInput(body) switch
+            {
+                null or ""=>"не заполнено",
+                bool flag=>flag ? "да" : "нет",
+                DateOnly date=>date.ToString("dd.MM.yyyy",System.Globalization.CultureInfo.InvariantCulture),
+                var input=>input.ToString()
+            };
+            yield return $"{name} — {value}";
+            if (raw?.Invoke(field.Id) is {} text) yield return $"Непринятый ввод ({name}) — {text}";
         }
     }
 

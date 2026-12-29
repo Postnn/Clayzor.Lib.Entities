@@ -196,6 +196,8 @@ public interface IDocumentStore<T> where T:class
     Task<DocumentSnapshot<T>> WriteAsync(DocumentWrite<T> command,CancellationToken ct);
     /// <summary>Независимое изменение только описания.</summary>
     Task<DocumentSnapshot<T>> DescribeAsync(DocumentSnapshot<T> original,string description,CancellationToken ct);
+    /// <summary>Есть источник подтверждения полноты. Само подтверждение необходимо получать для каждой операции.</summary>
+    bool CanVerifyFinancialEffects => false;
     /// <summary>Последствия снятия завершающей подписи.</summary>
     Task<FinancialEffect> ReadEffectAsync(DocumentSnapshot<T> original,CancellationToken ct);
     /// <summary>Подтверждённое изменение одной строки подписи.</summary>
@@ -222,6 +224,8 @@ public interface IDocumentCompanion<T> where T:class
     long AcceptedChanges => 0;
     /// <summary>Поля дополнительного ввода для временного черновика без полномочий или результатов операций.</summary>
     string? AdditionalInput => null;
+    /// <summary>При повторной авторизации проверяет видимость уже полученных независимых данных для сверки.</summary>
+    Task<bool> CanRetainAsync(CancellationToken ct) => Task.FromResult(true);
     /// <summary>Показывает предложенные значения без повторной отправки и без замены данных из БД.</summary>
     IEnumerable<string> ForReview(string? input) => [];
     /// <summary>Восстановление только в проверенную область текущего экземпляра.</summary>

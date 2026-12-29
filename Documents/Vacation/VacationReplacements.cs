@@ -71,6 +71,8 @@ public sealed record ReplacementSnapshot(ReplacementAccess Access,ImmutableArray
 /// <summary>Каждый вызов изменения относится ровно к одной записи DS_user.</summary>
 public interface IVacationReplacements
 {
+    /// <summary>Повторная проверка чтения без поиска подтверждения записи по содержимому таблицы.</summary>
+    Task<bool> CanReadAsync(CancellationToken ct);
     /// <summary>Читает все строки выбранного документа, в том числе без доступного имени.</summary>
     Task<ReplacementSnapshot> ReadAsync(int actor,int documentId,int? employeeId,CancellationToken ct);
     /// <summary>Проверяет подтверждённый документ, исполнителя и версию перед изменением. Null — удаление будущей строки.</summary>
@@ -85,6 +87,7 @@ public sealed class VacationRoster(IVacationReplacements data)
     // Отдельно от подтверждённого состава и очереди повторяемых строк. Только для сверки пользователем.
     internal VacationReplacement? Proposed { get; private set; }
     internal bool ProposedRemoval { get; private set; }
+    internal bool HasReadAccess { get; private set; }
     private ImmutableArray<VacationReplacement> _rows=[];
     /// <summary>Пользовательская ревизия. Принятие серверного ключа не является правкой.</summary>
     public long Revision { get; private set; }
@@ -139,7 +142,8 @@ public sealed class VacationRoster(IVacationReplacements data)
         if (loaded.Rows.Any(x=>x.DocumentId!=owner.Id || x.Id is not >0 || x.Version==null ||
             x.State!=ReplacementState.Saved) || loaded.Rows.DistinctBy(x=>x.Id).Count()!=loaded.Rows.Length)
             throw new DocumentRuleException("Неверная принадлежность или состав замещений.");
-        _rows=loaded.Rows;
+        HasReadAccess=loaded.CanRead;
+        _rows=HasReadAccess ? loaded.Rows : [];
         Warning=!loaded.CanRead ? "Нет доступа к списку замещений." :
             loaded.Rows.Any(x=>x.EmployeeId!=owner.Content.Body.EmployeeId) ?
                 "В списке есть замещение другого сотрудника. Требуется сверка." : null;
