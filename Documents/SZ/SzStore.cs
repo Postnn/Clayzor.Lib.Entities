@@ -100,6 +100,8 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     public int BankArea {get;init;}
     /// <summary>Проверять второе звено цепочки.</summary>
     public bool Intermediary {get;init;}
+    /// <summary>Участники и договор ограничивают видимые основания платежа.</summary>
+    public (int? Payer,int? Recipient,int? Agreement)? PaymentScope {get;init;}
     internal string Query => Source switch
     {
         "payment-party"=>SQLQueries.PaymentPeople,"payment-account"=>SQLQueries.PaymentAccounts,
@@ -114,7 +116,9 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,BudgetRoot,Principal,Conversion,FixedRate,Members,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,BudgetRoot,Principal,Conversion,FixedRate,Members,
+        PaymentPayer=PaymentScope?.Payer,PaymentRecipient=PaymentScope?.Recipient,PaymentAgreement=PaymentScope?.Agreement,
+        Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>

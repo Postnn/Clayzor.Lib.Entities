@@ -276,6 +276,29 @@ public static class SQLQueries
             b.Кличка+ISNULL(' · '+NULLIF(b.БИК,''),'')+ISNULL(' · '+NULLIF(b.SWIFT,''),'') Title
         """+" "+PaymentAccountJoin+" AND (@Id IS NULL OR b.КодЛица=@Id) ORDER BY Title,Id";
 
+    internal const string PaymentRelatedRoutes = """
+        SELECT DISTINCT t.КодТипаДокумента Kind,t.ТипДокумента Title,t.URL Address,l.КодПоляДокумента Field,
+            l.ТипСвязи Mode,l.ЗапретИзмененияОснования Blocked
+        FROM dbo.vwДокументы d JOIN dbo.СвязиТиповДокументов l ON d.КодТипаДокумента=l.КодТипаДокументаОснования
+        JOIN dbo.ТипыДокументов t ON t.КодТипаДокумента=l.КодТипаДокументаВытекающего
+        WHERE d.КодДокумента=@id AND d.КодТипаДокумента=@type AND l.ВыводитьСписокВОсновании=1
+          AND t.НаличиеФормы>=1 AND l.ТипСвязи IN (11,12,21,22)
+        ORDER BY Kind,Field
+        """;
+    internal const string PaymentRelatedRows = """
+        SELECT d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Title,d.ДатаДокумента Stamp,
+               v.Money1 Amount,c.КодКлассификатораБукв Name,
+               ISNULL((SELECT MAX(CONVERT(int,s.ТипПодписи))+1 FROM dbo.ПодписиДокументов s
+                    WHERE s.КодДокумента=d.КодДокумента AND s.КодИзображенияДокумента IS NULL
+                    AND s.КодПодписиДокумента>0),0) Manager
+        FROM dbo.vwСвязиДокументов l JOIN dbo.vwДокументы a ON a.КодДокумента=l.КодДокументаОснования
+        LEFT JOIN dbo.vwДокументы d ON d.КодДокумента=l.КодДокументаВытекающего
+        LEFT JOIN dbo.vwДокументыДанные v ON v.КодДокумента=d.КодДокумента
+        LEFT JOIN Справочники.dbo.Валюты c ON c.КодВалюты=v.КодРесурса1
+        WHERE a.КодДокумента=@id AND a.КодТипаДокумента=@type AND l.КодПоляДокумента=@field
+            AND (d.КодТипаДокумента=@kind OR d.КодДокумента IS NULL)
+        ORDER BY d.ДатаДокумента,d.КодДокумента
+        """;
     internal const string PaymentRate = """
         SELECT TOP(1) CAST(c.Курс AS decimal(28,10))/NULLIF(c.Единиц,0)
         FROM Справочники.dbo.КурсыВалют c JOIN Справочники.dbo.Валюты v ON v.КодВалюты=c.КодВалюты
@@ -568,7 +591,7 @@ public static class SQLQueries
         SELECT TOP (60) d.КодДокумента Id,d.КодТипаДокумента Kind,d.НомерДокумента Number,v.Int7 Special,
                ISNULL(d.НомерДокумента,'')+' '+ISNULL(d.НазваниеДокумента,'') Title,v.Money1 Amount,
                CASE WHEN @Manager IN (63,549,175,451,463,783) OR d.КодТипаДокумента=2324 THEN v.КодРесурса2 ELSE v.КодРесурса1 END Currency,
-               CASE WHEN v.КодДокумента IS NULL AND (leaf.НаличиеФормы>=1 OR @Manager IN (63,549,175,451,463,783)) THEN 1 ELSE 0 END MissingBody,
+               CASE WHEN v.КодДокумента IS NULL AND (leaf.НаличиеФормы>=1 OR @Manager IN (63,549,175)) THEN 1 ELSE 0 END MissingBody,
                CASE WHEN @Manager IN (63,549,175,451,463,783) AND v.Int1=1 THEN 1 ELSE 0 END ByApplication,
                origin.ContractId AgreementId,
                CASE WHEN d.КодТипаДокумента IN (2078,2145,2176) AND cv.КодСотрудника1>0 THEN
@@ -590,6 +613,14 @@ public static class SQLQueries
         WHERE (@Id IS NULL OR d.КодДокумента=@Id)
           AND (@Id IS NOT NULL OR d.НомерДокумента LIKE @Search OR d.НазваниеДокумента LIKE @Search)
           AND l.КодТипаДокументаВытекающего=@Other AND l.КодПоляДокумента=@Manager
+          AND (@Manager NOT IN (50,492) OR
+              d.ДатаДокумента<=@Date
+              AND (@PaymentPayer IS NULL OR @PaymentPayer IN(v.КодЛица1,v.КодЛица3))
+              AND (@PaymentRecipient IS NULL OR @PaymentRecipient IN(v.КодЛица2,v.КодЛица4))
+              AND (@PaymentAgreement IS NULL OR EXISTS(
+                  SELECT 1 FROM dbo.vwСвязиДокументов a WHERE a.КодДокументаВытекающего=d.КодДокумента
+                      AND a.КодДокументаОснования=@PaymentAgreement AND a.КодПоляДокумента IN (63,549,175))))
+          AND (@Manager NOT IN (452,490,786) OR @PaymentAgreement IS NULL OR origin.ContractId=@PaymentAgreement)
         ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
         """;
 

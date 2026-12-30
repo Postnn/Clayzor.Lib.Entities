@@ -26,6 +26,21 @@ public static class PaymentParties
         }:result;
     }
 
+    /// <summary>На смене даты заменяются только значения, ещё совпадающие с прежней карточкой.</summary>
+    public static Payment Refresh(Payment value,bool payer,Choice before,Choice after)
+    {
+        if(before.Id!=after.Id || before.Id!=(payer?value.Payer:value.Recipient))throw new DocumentConflictException();
+        static string Replace(string current,string? old,string? next)=>current==(old??"")?next??"":current;
+        string Name(Choice x)=>value is SwiftTransfer && !string.IsNullOrWhiteSpace(x.Latin)?x.Latin:x.Name??"";
+        var changed=payer?value with {PayerName=Replace(value.PayerName,Name(before),Name(after)),
+            PayerInn=Replace(value.PayerInn,before.Inn,after.Inn)}:
+            value with {RecipientName=Replace(value.RecipientName,Name(before),Name(after)),
+                RecipientInn=Replace(value.RecipientInn,before.Inn,after.Inn)};
+        if(changed is not PaymentOrder order)return changed;
+        return payer?order with {PayerKpp=Replace(order.PayerKpp,before.Kpp,after.Kpp)}:
+            order with {RecipientKpp=Replace(order.RecipientKpp,before.Kpp,after.Kpp)};
+    }
+
     /// <summary>Смена лица сбрасывает только его счёт и банковские реквизиты.</summary>
     public static Payment Person(Payment body,bool payer,Choice? choice)
     {

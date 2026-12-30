@@ -60,15 +60,16 @@ public static class PaymentDefinitions
             Sections=["vat","budget"],
             Bases=[
                 new(50,[2294,2327,2328,2329],true),
-                new(451,[2300,2301,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2039],false),
-                new(452,[2324],false),
-                new(494,[2283,2284],true),
+                new(451,[2039,2081,2111,2124,2150,2156,2234,2266,2300,2301,2302,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2344,2352,2355,2374],false),
+                new(452,[2110,2324],false),
+                new(494,[2283,2284,2372],true),
                 new(1512,[2073],false),
                 new(1623,[2078,2145,2176],true),
                 new(1626,[2071],true),
                 new(1627,[2070],true)],
             BasisCheck=SQLQueries.SzCheckBasis,
             Check=PaymentRules.Check,
+            CheckChanges=PaymentRules.CheckChanges,
             VerifyContentOnSign=true,
             VerifyReferences=PaymentStore.VerifyAsync
         };
@@ -112,8 +113,8 @@ public static class PaymentDefinitions
         {
             Sections=["vat","budget"],
             Bases=[
-                new(463,[2300,2301,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2039],false),
-                new(490,[2324],false),
+                new(463,[2039,2091,2150,2156,2271,2300,2301,2302,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2344,2352,2355,2372,2374],false),
+                new(490,[2110,2324],false),
                 new(492,[2295],true),
                 new(673,[2283,2284],true),
                 new(1513,[2073],false),
@@ -122,6 +123,7 @@ public static class PaymentDefinitions
                 new(1630,[2070],true)],
             BasisCheck=SQLQueries.SzCheckBasis,
             Check=PaymentRules.Check,
+            CheckChanges=PaymentRules.CheckChanges,
             VerifyContentOnSign=true,
             VerifyReferences=PaymentStore.VerifyAsync
         };
@@ -154,11 +156,12 @@ public static class PaymentDefinitions
         {
             Sections=["vat"],
             Bases=[
-                new(783,[2300,2301,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2039],false),
-                new(786,[2324],false),
+                new(783,[2039,2300,2301,2302,2303,2304,2305,2306,2307,2308,2309,2310,2311,2312,2313,2340,2341,2342,2344,2352,2355,2372,2374],false),
+                new(786,[2110,2324],false),
                 new(1514,[2073],false)],
             BasisCheck=SQLQueries.SzCheckBasis,
             Check=PaymentRules.Check,
+            CheckChanges=PaymentRules.CheckChanges,
             VerifyContentOnSign=true,
             VerifyReferences=PaymentStore.VerifyAsync
         };

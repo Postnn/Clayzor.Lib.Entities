@@ -54,6 +54,20 @@ public static class PaymentRules
             Tax=lines.Rows.IsEmpty?null:lines.Rows.Sum(x=>x.Data.Tax??0)} };
     }
 
+    // Процедура валидирует весь переданный вектор, даже если изменён один видимый реквизит.
+    internal static IEnumerable<DocumentIssue> CheckChanges<T>(DocumentSnapshot<T> source,DocumentContent<T> input) where T:Payment
+    {
+        if(!source.HasForm || input.Header==source.Content.Header && input.Body==source.Content.Body)yield break;
+        var declared=source.Type.Fields.Select(x=>x.Column).ToHashSet(StringComparer.Ordinal);
+        foreach(var name in DocumentValues.Names)
+        {
+            if(declared.Contains(name) || source.Values[name] is null ||
+               source.Values[name] is string text && text.TrimEnd(' ').Length==0)continue;
+            yield return new("archive","В архивной ЭФ заполнены поля вне действующей карты. Изменение шапки и реквизитов недоступно. Исходные данные сохранены.");
+            yield break;
+        }
+    }
+
     /// <summary>Проверка содержимого без обращения к внешним источникам.</summary>
     public static IEnumerable<DocumentIssue> Check<T>(DocumentContent<T> input) where T:Payment
     {
