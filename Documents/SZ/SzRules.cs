@@ -22,6 +22,9 @@ public sealed record Contribution(int Number,decimal? Amount,string Registration
 /// <summary>Подтверждённые параметры ЕНП загружаются только из конфигурации сервера.</summary>
 public sealed record SinglePayment(int Year,int RecipientId,int RecipientRSId,string Kbk,string Purpose)
 {
+    /// <summary>Ожидаемый хранитель счёта ЕНП, если он задан в профиле.</summary>
+    public int? RecipientBankId {get;init;}
+
     /// <summary>Загружает цельный набор из настроек. Ошибочные или отсутствующие реквизиты исключают применение.</summary>
     public static SinglePayment? From(string? year,string? recipient,string? account,string? kbk,string? purpose)=>
         int.TryParse(year,out var y) && int.TryParse(recipient,out var r) && int.TryParse(account,out var a) &&
@@ -293,6 +296,7 @@ public static class SzRules
         if (m.Due==null || m.Due<input.Header.Date) yield return new("Due","Дата платежа раньше документа или отсутствует.");
         if (string.IsNullOrWhiteSpace(m.Purpose) || m.Purpose.Length>210)
             yield return new("Purpose","Назначение платежа должно содержать от 1 до 210 символов.");
+        if (m is Commercial {Request:<=0} && input.Links.DocumentId==0) yield return new("Request","Укажите целый положительный номер заявки.");
         if (m is CurrencyTransfer fx)
         {
             if (fx.PaymentCurrency is null or <=0 or 183) yield return new("PaymentCurrency","Выберите иностранную валюту платежа.");

@@ -131,7 +131,7 @@ public static class SzDefinitions
             Check=input=>SzRules.Check(input,single),
             CheckChanges=(source,input)=>SzRules.TaxChanges(source,input,single),
             VerifyContentOnSign=true,
-            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct)
+            VerifyReferences=(db,tx,source,input,ct)=>SzStore.VerifyAsync(db,tx,source,input,ct,single:single)
         };
 
     /// <summary>Страховые взносы.</summary>

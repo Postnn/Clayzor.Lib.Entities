@@ -8,13 +8,6 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
-    internal const string SzRequests = """
-        SELECT TOP (60) КодЗаявки Id, 'Заявка № '+CONVERT(varchar(20),КодЗаявки)+' от '+CONVERT(varchar(10),ДатаЗаявки,104) Title
-        FROM dbo.Заявки WHERE КодОтветственногоСотрудника=@Actor
-          AND (@Id IS NULL OR КодЗаявки=@Id) AND (@Id IS NOT NULL OR CONVERT(varchar(20),КодЗаявки) LIKE @Search)
-        ORDER BY ДатаЗаявки DESC,КодЗаявки DESC
-        """;
-
     internal const string SzInvoice = """
         SELECT ISNULL(d.КодДокумента,0) Id,ISNULL(d.КодТипаДокумента,0) Kind
         FROM dbo.vwДокументы f
@@ -124,12 +117,20 @@ public static class SQLQueries
               <=dbo.fn_Лица_УровеньДоступа(p.КодЛица)
         """;
 
-    internal const string SzBanks = """
+    // Номер и IBAN независимы. В Stores отсутствие обоих может обозначаться штатной заглушкой.
+    private const string SzPaymentNumber = $"""
+        CROSS APPLY (SELECT COALESCE(
+            NULLIF(NULLIF(NULLIF(LTRIM(RTRIM(s.IBAN)),''),'-'),'{Stores.StoreRules.UnknownNumber}'),
+            NULLIF(NULLIF(NULLIF(LTRIM(RTRIM(s.Склад)),''),'-'),'{Stores.StoreRules.UnknownNumber}')) AS Number) usable
+        """;
+
+    internal const string SzBanks = $"""
         SELECT DISTINCT TOP (100) b.КодЛица Id,b.Кличка Title,b.Кличка Name,b.КодТерритории Country,
            b.ИНН Inn,b.БИК Bic,b.КорСчет Clearing,b.SWIFT Swift,
            card.КраткоеНазваниеЛат Latin,card.АдресЮридическийЛат Address,card.АдресЮридический LocalAddress
         FROM dbo.vwЛица b JOIN dbo.vwСклады s ON s.КодХранителя=b.КодЛица
         JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        {SzPaymentNumber}
         OUTER APPLY (SELECT TOP 1 КраткоеНазваниеЛат,АдресЮридическийЛат,АдресЮридический FROM dbo.vwКарточкиЮрЛиц y
              WHERE y.КодЛица=b.КодЛица AND y.От<=@Date AND (y.До IS NULL OR @Date<y.До)
              ORDER BY y.От DESC,y.КодКарточкиЮрЛица DESC) card
@@ -141,7 +142,7 @@ public static class SQLQueries
                OR b.КорСчет LIKE @Search OR b.ИНН LIKE @Search OR b.SWIFT LIKE @Search OR card.КраткоеНазваниеЛат LIKE @Search)
           AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
           AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
-          AND (NULLIF(NULLIF(s.Склад,''),'-') IS NOT NULL OR NULLIF(NULLIF(s.IBAN,''),'-') IS NOT NULL)
+          AND usable.Number IS NOT NULL
           AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
         ORDER BY b.Кличка,b.КодЛица
         """;
@@ -172,14 +173,25 @@ public static class SQLQueries
           AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
         """;
 
-    internal const string SzAccounts = """
-        SELECT TOP (100) s.КодСклада Id, b.Кличка+' · '+COALESCE(NULLIF(s.IBAN,''),s.Склад,'')+
+    // При отказе подбора по распорядителю проверяем только факт несовпадения.
+    // Данные нового распорядителя и банковские реквизиты здесь не возвращаются.
+    internal const string SzAccountOwnerChanged = """
+        SELECT s.КодСклада Id FROM dbo.vwСклады s
+        JOIN dbo.vwЛица b ON b.КодЛица=s.КодХранителя
+        JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        WHERE s.КодСклада=@Id AND @Manager>0 AND s.КодРаспорядителя<>@Manager
+          AND dbo.fn_Лица_УровеньДоступа(b.КодЛица)>0 AND dbo.fn_Лица_УровеньДоступа(m.КодЛица)>0
+        """;
+
+    internal const string SzAccounts = $"""
+        SELECT TOP (100) s.КодСклада Id, b.Кличка+' · '+usable.Number+
            ISNULL(' · '+NULLIF(s.Филиал,''),'') + ISNULL(' · '+NULLIF(b.БИК,''),'') + ISNULL(' · '+NULLIF(b.КорСчет,''),'') + ISNULL(' · '+NULLIF(b.SWIFT,''),'') Title,
            s.КодХранителя Bank, s.КодРаспорядителя Manager, s.КодРесурса Currency, b.КодТерритории Country,
-           COALESCE(NULLIF(NULLIF(s.IBAN,''),'-'),NULLIF(s.Склад,''),CONVERT(varchar(20),s.КодСклада)) Number,
+           usable.Number,
            s.Филиал Branch,b.Кличка Name,b.ИНН Inn,b.БИК Bic,b.КорСчет Clearing,b.SWIFT Swift
         FROM dbo.vwСклады s JOIN dbo.vwЛица b ON s.КодХранителя=b.КодЛица
         JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        {SzPaymentNumber}
         WHERE (@Manager IS NULL OR s.КодРаспорядителя=@Manager) AND s.КодРесурса=@Currency AND (@Id IS NULL OR s.КодСклада=@Id)
           AND (@Other IS NULL OR s.КодХранителя=@Other)
           AND (@BankArea=0 OR @BankArea=1 AND b.КодТерритории=188 OR @BankArea=-1 AND b.КодТерритории>0 AND b.КодТерритории<>188)
@@ -188,7 +200,7 @@ public static class SQLQueries
           AND s.КодТипаСклада<11 AND (@Kind IS NULL OR s.КодТипаСклада=@Kind)
           AND (s.От IS NULL OR s.От<=@Date) AND (s.До IS NULL OR @Date<s.До)
           AND (b.ДатаКонца IS NULL OR b.ДатаКонца>@Date) AND (b.ДатаРождения IS NULL OR b.ДатаРождения<=@Date)
-          AND (NULLIF(NULLIF(s.Склад,''),'-') IS NOT NULL OR NULLIF(NULLIF(s.IBAN,''),'-') IS NOT NULL)
+          AND usable.Number IS NOT NULL
           AND (@Id IS NOT NULL OR b.Кличка LIKE @Search OR b.БИК LIKE @Search OR b.КорСчет LIKE @Search OR b.SWIFT LIKE @Search
                OR s.Склад LIKE @Search OR s.IBAN LIKE @Search)
         ORDER BY b.Кличка,s.Склад,s.КодСклада
@@ -216,6 +228,7 @@ public static class SQLQueries
         FROM dbo.vwСтатьиБюджета item JOIN dbo.vwСтатьиБюджета root ON root.L<=item.L AND root.R>=item.R
         JOIN dbo.vwДокументыДанные d ON d.КодСтатьиБюджета=root.КодСтатьиБюджета
         WHERE d.КодДокумента=@Manager AND (@Id IS NULL OR item.КодСтатьиБюджета=@Id)
+          AND (@BudgetRoot IS NULL OR root.КодСтатьиБюджета=@BudgetRoot)
           AND (@Id IS NOT NULL OR item.СтатьяБюджета LIKE @Search)
         ORDER BY item.L
         """;

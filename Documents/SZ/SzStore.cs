@@ -92,6 +92,8 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         Correspondent c=>this with {Conversion=c.Mode,FixedRate=c.Mode==2?c.Rate:null},
         _=>this
     };
+    /// <summary>Зафиксированная при открытии ветвь бюджета. Manager по-прежнему содержит код договора.</summary>
+    public int? BudgetRoot {get;init;}
     /// <summary>Территория хранителя. 1 для РФ, −1 для других известных стран, 0 без ограничения.</summary>
     public int BankArea {get;init;}
     /// <summary>Проверять второе звено цепочки.</summary>
@@ -99,6 +101,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     internal string Query => Source switch
     {
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"account-bank"=>SQLQueries.SzAccountBank,"currency"=>SQLQueries.SzCurrencies,
+        "account-owner"=>SQLQueries.SzAccountOwnerChanged,
         "cash-flow"=>SQLQueries.SzCashFlow,"advances"=>SQLQueries.SzAdvances,"fee"=>SQLQueries.SzFee,
         "passports"=>SQLQueries.SzPassports,"contract-lines"=>SQLQueries.SzContractLines,"invoice"=>SQLQueries.SzInvoice,"breakdown"=>SQLQueries.SzBreakdown,"working"=>SQLQueries.SzWorking,
         "prior"=>SQLQueries.SzPriorCommercial,"route"=>SQLQueries.SzRoute,"linked"=>SQLQueries.SzLinked,"candidates"=>SQLQueries.SzCandidates,
@@ -107,7 +110,7 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
         _=>throw new DocumentRuleException("Неизвестный источник выбора.")
     };
     internal object Args(int? id,string search="") => new {Id=id,Date=Day.ToDateTime(TimeOnly.MinValue),Manager,
-        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,Principal,Conversion,FixedRate,Members,Search="%"+search.Trim()+"%"};
+        Currency,Other,Kind,Payer,Government,BankArea,Intermediary,BudgetRoot,Principal,Conversion,FixedRate,Members,Search="%"+search.Trim()+"%"};
 }
 
 /// <summary>Разрешение значений в контексте открытой формы.</summary>
@@ -126,19 +129,12 @@ public interface ISzDirectory
 }
 
 /// <summary>Данные текущего сотрудника без кеша между сеансами.</summary>
-public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null):ISzDirectory
+public sealed class SzDirectory(DocumentSources sources):ISzDirectory
 {
     /// <inheritdoc/>
     public async Task<Choice[]> Find(SzFilter filter,string search,int? id,CancellationToken ct)
     {
         if(id<=0 && !(filter.Source=="prior" && id==0) || search.Length>200) throw new DocumentRuleException("Проверьте параметры поиска.");
-        if(filter.Source=="request")
-        {
-            var employee=await sources.Actor.VerifyAsync(ct);
-            if(requests==null || !employee.HasRole(Роли.Исполнитель_заявок_службы_поддержки_пользователей))return [];
-            return [..await requests.QueryRequiredAsync<Choice>(SQLQueries.SzRequests,
-                new {Actor=employee.Id,Id=id,Search="%"+search.Trim()+"%"},ct)];
-        }
         await sources.Actor.CurrentAsync(ct);
         var db=filter.Source switch { "working"=>sources.Users,"passports" or "cash-flow" or "advances" or "fee" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
         return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
@@ -153,7 +149,7 @@ public sealed class SzDirectory(DocumentSources sources,DbManager? requests=null
     }
 
     /// <inheritdoc/>
-    public async Task<bool> MayRequest(CancellationToken ct)=>requests!=null &&
+    public async Task<bool> MayRequest(CancellationToken ct)=>
         (await sources.Actor.VerifyAsync(ct)).HasRole(Роли.Исполнитель_заявок_службы_поддержки_пользователей);
 
     /// <inheritdoc/>
@@ -180,7 +176,7 @@ public static class SzStore
         new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new Rows(k))]);
 
     internal static async Task VerifyAsync<T>(DbConnection db,DbTransaction tx,DocumentSnapshot<T> original,
-        DocumentContent<T> input,CancellationToken ct,ISzDirectory? access=null) where T:Memo
+        DocumentContent<T> input,CancellationToken ct,ISzDirectory? access=null,SinglePayment? single=null) where T:Memo
     {
         async Task<Choice> Require(SzFilter filter,int? id)
         {
@@ -203,16 +199,22 @@ public static class SzStore
         if(account.Id!=body.Account || account.Manager!=body.Recipient || account.Currency!=currency || account.Bank<=0)
             throw new DocumentRuleException("Проверьте распорядителя, валюту и хранителя счёта получателя.");
         if(body is Fiscal && account.Country!=188)throw new DocumentRuleException("Для налогового платежа нужен рублёвый счёт в банке РФ.");
+        if(body is TaxPayment {TaxKind:100} payment && single?.RecipientBankId is int expectedBank &&
+           single.Matches(payment) && expectedBank!=account.Bank &&
+           !(original.HasForm && original.Content.Body is TaxPayment prior && SzRules.StoredSingle(prior,single)))
+            throw new DocumentRuleException("Банк счёта ЕНП изменился. Проверьте реквизиты платежа.");
         if (body is Commercial c)
         {
             if(c is Correspondent && string.IsNullOrWhiteSpace(recipient.Inn))
                 throw new DocumentRuleException("У получателя не указан ИНН.");
             if(c is CurrencyTransfer && string.IsNullOrWhiteSpace(account.Swift))
                 throw new DocumentRuleException("У банка получателя не указан SWIFT.");
-            if(c.Request!=(original.Content.Body as Commercial)?.Request &&
-               (c is not Domestic || access==null || !await access.MayRequest(ct) ||
-                c.Request!=null && (await access.Find(new("request",day),"",c.Request,ct)).Length!=1))
-                throw new DocumentRuleException("Право изменения заявки не подтверждено.");
+            if(c.Request!=(original.Content.Body as Commercial)?.Request)
+            {
+                if(c.Request<=0)throw new DocumentRuleException("Укажите целый положительный номер заявки.");
+                if(c is Domestic && (access==null || !await access.MayRequest(ct)))
+                    throw new DocumentRuleException("Право изменения заявки не подтверждено.");
+            }
             if(c.PayerFor!=null) await Require(new("person",day),c.PayerFor);
             if(c.RecipientFor!=null) await Require(new("person",day),c.RecipientFor);
             if(SzRules.Route(account.Currency,account.Country)!=original.Type.Code)
