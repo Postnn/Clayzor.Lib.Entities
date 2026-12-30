@@ -33,6 +33,8 @@ public sealed class Choice
     public string? Branch {get;init;}
     /// <summary>Территория лица или банка.</summary>
     public int Country {get;init;}
+    /// <summary>Признак государственного получателя для проверки платёжных реквизитов.</summary>
+    public bool Government {get;init;}
     /// <summary>Подтверждённое лицо.</summary>
     public bool Verified {get;init;}
     /// <summary>Хранитель.</summary>
@@ -100,6 +102,8 @@ public sealed record SzFilter(string Source,DateOnly Day,int? Manager=null,int? 
     public bool Intermediary {get;init;}
     internal string Query => Source switch
     {
+        "payment-party"=>SQLQueries.PaymentPeople,"payment-account"=>SQLQueries.PaymentAccounts,
+        "payment-bank"=>SQLQueries.PaymentBanks,
         "person"=>SQLQueries.SzPeople, "bank"=>SQLQueries.SzBanks,"account"=>SQLQueries.SzAccounts,"account-bank"=>SQLQueries.SzAccountBank,"currency"=>SQLQueries.SzCurrencies,
         "account-owner"=>SQLQueries.SzAccountOwnerChanged,
         "cash-flow"=>SQLQueries.SzCashFlow,"advances"=>SQLQueries.SzAdvances,"fee"=>SQLQueries.SzFee,
@@ -136,7 +140,7 @@ public sealed class SzDirectory(DocumentSources sources):ISzDirectory
     {
         if(id<=0 && !(filter.Source=="prior" && id==0) || search.Length>200) throw new DocumentRuleException("Проверьте параметры поиска.");
         await sources.Actor.CurrentAsync(ct);
-        var db=filter.Source switch { "working"=>sources.Users,"passports" or "cash-flow" or "advances" or "fee" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person"=>sources.Persons,_=>sources.Resources };
+        var db=filter.Source switch { "working"=>sources.Users,"passports" or "cash-flow" or "advances" or "fee" or "contract-lines" or "invoice" or "breakdown" or "basis" or "budget" or "route" or "linked" or "candidates" or "materials" or "prior"=>sources.Archive,"person" or "payment-party" or "payment-bank" or "payment-account"=>sources.Persons,_=>sources.Resources };
         return [..await db.QueryRequiredAsync<Choice>(filter.Query,filter.Args(id,search),ct)];
     }
 
@@ -178,8 +182,8 @@ public static class SzStore
     /// <summary>Проверенный профиль архива повторно доказывает отсутствие зависимостей в транзакции.</summary>
     public static IDocumentStore<T> Create<T>(DocumentSources sources,DocumentDefinition<T> definition,bool verifiedArchive) where T:Memo
     {
-        var proof=verifiedArchive?new SzArchive():null;
-        return new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new Rows(k))],proof,proof);
+        var proof=verifiedArchive?new SqlArchiveProof(type=>type is 2294 or 2327 or 2295 or 2328 or 2329):null;
+        return new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new AllocationRows(k,false))],proof,proof);
     }
 
     internal static async Task VerifyAsync<T>(DbConnection db,DbTransaction tx,DocumentSnapshot<T> original,
@@ -342,53 +346,5 @@ public static class SzStore
         foreach(var link in input.Links.DeclaredBases.Where(x=>x.FieldId is 74 or 550 && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
             bases.Add(await load(link));
         return Settlement.VatDate(input.Header.Date,input.Body.Due??DateOnly.FromDateTime(DateTime.Today),bases);
-    }
-
-    private sealed class Rows(string key):ISqlDocumentSection
-    {
-        public string Key=>key;
-        private string View=>key=="vat"?"dbo.vwПозицииСлужебокНаОплату":"dbo.vwПозицииСлужебокПоБюджету";
-        private sealed record Stored(int Id,DateTime Stamp,int Item,decimal Amount,decimal? Tax);
-        private Task<IEnumerable<Stored>> Load(DbConnection db,DbTransaction tx,int owner,CancellationToken ct) =>
-            db.QueryWithSqlContextAsync<Stored>(new(SQLQueries.SzRows(key=="vat","read"),new {owner},tx,cancellationToken:ct));
-
-        public async Task<IDocumentSection> ReadAsync(DbConnection db,DbTransaction tx,int id,int actor,CancellationToken ct)
-        {
-            var rights=await DocumentDb.Permissions(db,tx,View,ct);
-            if(!rights.CanBrowse || actor<=0) throw new DocumentRuleException("Нет доступа к составу документа.");
-            if(id==0) return SzRules.Section(key,0,[],rights);
-            var data=await Load(db,tx,id,ct);
-            return SzRules.Section(key,id,data.Select(x=>new DocumentRow<Allocation>(Guid.NewGuid(),id,key,x.Id,
-                x.Stamp.Ticks,new(x.Item,x.Amount,x.Tax))),rights);
-        }
-
-        public async Task<IReadOnlyList<RowReceipt>> WriteAsync(DbConnection db,DbTransaction tx,int id,int actor,
-            IDocumentSection changes,CancellationToken ct)
-        {
-            if(tx.Connection!=db || id<=0 || changes is not DocumentSection<Allocation> set ||
-                set.Key!=key || set.DocumentId!=0 && set.DocumentId!=id || set.Validate().Any(x=>x.Blocks))
-                throw new DocumentConflictException();
-            var grants=await DocumentDb.Permissions(db,tx,View,ct);
-            var position=await db.ExecuteScalarWithSqlContextAsync<int>(new(SQLQueries.SzRows(key=="vat","last"),
-                new {Owner=id},tx,cancellationToken:ct));
-            var written=new Dictionary<int,Guid>();
-            var plan=set.Plan();
-            var reordered=set.Reordered;
-            foreach(var change in plan)
-            {
-                var before=change.Before;
-                var after=change.After;
-                if(actor<=0 || !(before==null ? grants.CanInsert : after==null ? grants.CanDelete : grants.CanUpdate))
-                    throw new DocumentRuleException("Нет права на изменение состава.");
-                var sql=SQLQueries.SzRows(key=="vat",before==null?"insert":after==null?"delete":"update");
-                var args=new { Owner=id, Id=before?.Id, Stamp=before==null?(DateTime?)null:new DateTime(before.Version),
-                    Position=reordered?change.Index+1:before==null?checked(++position):null, Item=after?.Data.Item,Amount=after?.Data.Amount,Tax=after?.Data.Tax };
-                var result=await db.ExecuteScalarWithSqlContextAsync<int>(new(sql,args,tx,cancellationToken:ct));
-                if(result<=0 || before!=null && result!=1) throw new DocumentConflictException();
-                if(after!=null) written.Add(before?.Id??result,after.LocalId);
-            }
-            var saved=(await Load(db,tx,id,ct)).ToDictionary(x=>x.Id);
-            return written.Select(x=>new RowReceipt(key,x.Value,x.Key,saved[x.Key].Stamp.Ticks)).ToArray();
-        }
     }
 }

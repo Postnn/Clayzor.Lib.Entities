@@ -84,6 +84,8 @@ public sealed partial class DocumentSession<T> where T:class
     public bool Editable => !ViewOnly && !Blocked && Source.Editable && _descriptionEdit==null;
     /// <summary>Запрет изменения данных для этого открытия. Не подменяет версию прав сотрудника.</summary>
     public bool ViewOnly { get; init; }
+    /// <summary>Подтверждение последствий конкретной ЭФ после выбора целевой карточки и до начала транзакции.</summary>
+    public Func<DocumentSnapshot<T>,DocumentContent<T>,IDocumentQuestions,CancellationToken,Task<bool>>? ConfirmWriteAsync { get; init; }
     /// <summary>Запрет операций над подписями для этого открытия.</summary>
     public bool SuppressSignatures { get; init; }
     /// <summary>Отдельные проверки полей и уведомления бизнес-правил.</summary>
@@ -310,6 +312,8 @@ public sealed partial class DocumentSession<T> where T:class
                     if (!Current()) return Result(DocumentOutcome.Cancelled);
                     if (issues.FirstOrDefault(x=>x.Blocks) is {} problem) throw new DocumentRuleException(problem.Message);
                 }
+                if(ConfirmWriteAsync!=null && (!await ConfirmWriteAsync(plan.Original,plan.Input,questions,ct) || !Current()))
+                    return Result(DocumentOutcome.Cancelled);
                 var saved=await SendAsync(new(DocumentPhase.Document,plan.Original.Id),()=>_store.WriteAsync(plan,ct),ct);
                 core=true;
                 Adopt(saved,input);

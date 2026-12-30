@@ -85,6 +85,7 @@ public sealed partial class SqlDocumentStore<T>
             var input=command.Verify(current,_definition);
             if (_definition.VerifyReferences is {} verify)
                 await verify(db,tx,current,input,ct);
+            var applyRelated=PrepareRelated==null?null:await PrepareRelated(db,tx,current,input,ct);
             if (command.Similarity is { } key &&
                 !command.Candidates.SequenceEqual(await SimilarAsync(db,tx,key,scope.Actor,ct)))
                 throw new DocumentConflictException();
@@ -137,6 +138,7 @@ public sealed partial class SqlDocumentStore<T>
                 receipts.AddRange(received);
             }
             var accepted=input.Sections.Accept(id,receipts);
+            if(applyRelated!=null)await applyRelated(id);
             var saved=await ReadSnapshotAsync(db,tx,scope,id,true,ct);
             var expected=links.Items.Select(x=>(x.FieldId,x.BasisId)).ToHashSet();
             if (!saved.HasForm || !saved.Values.Same(command.Values) || !accepted.Matches(saved.Content.Sections) ||

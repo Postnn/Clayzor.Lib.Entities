@@ -16,6 +16,10 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     // Без отдельной реализации снятие завершающей подписи остаётся закрытым даже при нуле строк.
     private readonly ISqlFinancialVisibility? _visibility;
     private readonly ISqlRemovalProof? _removal;
+    // Состояние относится к одной открытой ЭФ. До DML подтверждаем источник,
+    // после выдачи ключа применяем связанную операцию в той же транзакции.
+    internal Func<DbConnection,DbTransaction,DocumentSnapshot<T>,DocumentContent<T>,CancellationToken,
+        Task<Func<int,Task>?>>? PrepareRelated {get;init;}
     private int Type => _definition.Map.Type;
 
     /// <inheritdoc/>

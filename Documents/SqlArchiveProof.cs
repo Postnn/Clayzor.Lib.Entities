@@ -2,13 +2,13 @@ using System.Data.Common;
 using Clayzor.Lib.DALC;
 using Microsoft.Data.SqlClient;
 
-namespace Clayzor.Lib.Entities.Documents.SZ;
+namespace Clayzor.Lib.Entities.Documents;
 
 /// <summary>Только для явно подтверждённого профиля архива. Разрешено доказать отсутствие последствий.</summary>
-internal sealed class SzArchive : ISqlFinancialVisibility,ISqlRemovalProof
+internal sealed class SqlArchiveProof(Func<int,bool> supports) : ISqlFinancialVisibility,ISqlRemovalProof
 {
-    private static bool Valid(int type,int id,int actor) =>
-        type is 2294 or 2327 or 2295 or 2328 or 2329 && id>0 && actor>0;
+    private bool Valid(int type,int id,int actor) =>
+        supports(type) && id>0 && actor>0;
 
     // Пустой vwТранзакции не доказывает отсутствия проводок. Их удаление здесь не реализуется.
     /// <inheritdoc/>
