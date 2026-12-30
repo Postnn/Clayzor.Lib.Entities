@@ -8,6 +8,73 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    // Снятие финальной подписи СЗ допускает только доказанное отсутствие проводок.
+    internal const string SzNoTransactions = """
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.vwДокументы d
+                          WHERE d.КодДокумента=@Id AND d.КодТипаДокумента=@Type)
+                     AND EXISTS (SELECT 1 FROM Инвентаризация.dbo.Сотрудники WHERE КодСотрудника=@Actor AND SID=SUSER_SID())
+                     AND NOT EXISTS (SELECT 1 FROM dbo.Транзакции WITH(HOLDLOCK) WHERE КодДокументаПодтверждения=@Id)
+                    THEN 1 ELSE 0 END
+        """;
+
+    // Разрешённые имена заданы в сборке. Новая каскадная связь или ограничение видимости закрывает действие.
+    private static readonly (string Table,string Column)[] SzCascades =
+    [
+        ("ДвиженияНаСкладах","КодДокумента"),
+        ("ДокументыДоговораОказанияУслуг","КодДокументаДоговораОказанияУслуг"),
+        ("ЖДСтанцииПогранперехода","КодДокумента"),("НаборыПланируемые","КодДокумента"),
+        ("ОказанныеУслуги","КодДокумента"),("ОтправкаВагоновДокументы","КодДокумента"),
+        ("ПозицииАктовСписанияОборудования","КодДокумента"),("ПозицииДоговоров","КодДокумента"),
+        ("ПозицииЗаявокНаОтгрузку","КодДокумента"),("ПозицииЗаявокНаПокупку","КодДокумента"),
+        ("ПозицииОплат","КодДокумента"),("ПозицииОплатПоБюджету","КодДокумента"),
+        ("ПозицииПрайсЛистов","КодДокумента"),("ПозицииПретензий","КодДокумента"),
+        ("ПозицииСлужебокНаОплату","КодДокумента"),("ПозицииСлужебокПоБюджету","КодДокумента"),
+        ("ПозицииСчетовНаПредоплату","КодДокумента"),("ПозицииУказанийИТДопПараметры","КодДокумента"),
+        ("ПозицииУказанийИТПапки","КодДокумента"),("ПозицииУказанийИТРоли","КодДокумента"),
+        ("ПозицииУказанийИТТипыЛиц","КодДокумента"),("ПродуктыВыходаПроцессингов","КодПроцессинга")
+    ];
+
+    internal static readonly string SzArchiveAccess = """
+        SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')=1
+           AND OBJECT_ID(N'dbo.ДокументыДанные','U') IS NOT NULL
+           AND OBJECT_ID(N'dbo.vwДокументыДанные','V') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sys.triggers WHERE parent_id=OBJECT_ID(N'dbo.vwДокументыДанные')
+              AND OBJECTPROPERTY(object_id,'ExecIsDeleteTrigger')=1 AND is_disabled=0)
+           AND (SELECT COUNT(*) FROM sys.triggers WHERE parent_id=OBJECT_ID(N'dbo.ДокументыДанные')
+              AND OBJECTPROPERTY(object_id,'ExecIsDeleteTrigger')=1 AND is_disabled=0)=2
+           AND EXISTS (SELECT 1 FROM sys.triggers WHERE name=N'tДокументыДанные_InsteadofDel'
+              AND parent_id=OBJECT_ID(N'dbo.ДокументыДанные') AND is_instead_of_trigger=1 AND is_disabled=0)
+           AND EXISTS (SELECT 1 FROM sys.triggers WHERE name=N'tДокументыДанные_Del'
+              AND parent_id=OBJECT_ID(N'dbo.ДокументыДанные') AND is_instead_of_trigger=0 AND is_disabled=0)
+           AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys k
+             JOIN sys.foreign_key_columns c ON c.constraint_object_id=k.object_id
+             WHERE k.referenced_object_id=OBJECT_ID(N'dbo.ДокументыДанные')
+              AND k.delete_referential_action<>0 AND (COL_NAME(c.parent_object_id,c.parent_column_id) IS NULL
+                   OR COL_NAME(c.referenced_object_id,c.referenced_column_id) IS NULL OR NOT (
+        """ + string.Join(" OR ",SzCascades.Select(x=>
+          $"(c.parent_object_id=OBJECT_ID(N'dbo.{x.Table}') AND COL_NAME(c.parent_object_id,c.parent_column_id)=N'{x.Column}' AND COL_NAME(c.referenced_object_id,c.referenced_column_id)=N'КодДокумента')")) +
+        "))) AND " + string.Join(" AND ",SzCascades.Select(x=>x.Table).Concat(
+           ["ДокументыДанные","ИзображенияДокументов","СвязиДокументов","ПозицииЗаявокМТР","БанкКлиентДокументы"])
+           .Select(x=>$"HAS_PERMS_BY_NAME(N'dbo.{x}','OBJECT','SELECT')=1")) + " THEN 1 ELSE 0 END";
+
+    // При повторном запросе после удаления @Stamp пуст. Физическое тело должно исчезнуть, а все сканы остаться.
+    internal static readonly string SzArchiveSafe = """
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.vwДокументы WITH(HOLDLOCK)
+                          WHERE КодДокумента=@Id AND КодТипаДокумента=@Type AND Защищен=0)
+          AND (@Stamp IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.ДокументыДанные WITH(HOLDLOCK)
+                           WHERE КодДокумента=@Id AND Изменено=@Stamp)
+             OR @Stamp IS NULL AND NOT EXISTS (SELECT 1 FROM dbo.ДокументыДанные WITH(HOLDLOCK) WHERE КодДокумента=@Id))
+          AND (SELECT COUNT(*) FROM dbo.ИзображенияДокументов WITH(HOLDLOCK) WHERE КодДокумента=@Id)=@Count
+          AND NOT EXISTS (SELECT 1 FROM dbo.ИзображенияДокументов WITH(HOLDLOCK)
+                           WHERE КодДокумента=@Id AND (КодПечатнойФормы IS NOT NULL OR КодИзображенияДокумента NOT IN @Images))
+          AND NOT EXISTS (SELECT 1 FROM dbo.СвязиДокументов WITH(HOLDLOCK)
+                           WHERE КодДокументаОснования=@Id OR КодДокументаВытекающего=@Id)
+          AND NOT EXISTS (SELECT 1 FROM dbo.ПодписиДокументов WITH(HOLDLOCK) WHERE КодДокумента=@Id)
+          AND NOT EXISTS (SELECT 1 FROM dbo.ПозицииЗаявокМТР WITH(HOLDLOCK) WHERE КодДокумента=@Id)
+          AND NOT EXISTS (SELECT 1 FROM dbo.БанкКлиентДокументы WITH(HOLDLOCK) WHERE КодДокумента=@Id)
+        """ + string.Concat(SzCascades.Select(x=>$" AND NOT EXISTS(SELECT 1 FROM dbo.[{x.Table}] WITH(HOLDLOCK) WHERE [{x.Column}]=@Id)"))+
+        " THEN 1 ELSE 0 END";
+
     internal const string SzInvoice = """
         SELECT ISNULL(d.КодДокумента,0) Id,ISNULL(d.КодТипаДокумента,0) Kind
         FROM dbo.vwДокументы f

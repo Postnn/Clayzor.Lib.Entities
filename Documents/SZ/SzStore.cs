@@ -173,7 +173,14 @@ public static class SzStore
 {
     /// <summary>Порядок наборов берётся из определения.</summary>
     public static IDocumentStore<T> Create<T>(DocumentSources sources,DocumentDefinition<T> definition) where T:Memo =>
-        new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new Rows(k))]);
+        Create(sources,definition,false);
+
+    /// <summary>Проверенный профиль архива повторно доказывает отсутствие зависимостей в транзакции.</summary>
+    public static IDocumentStore<T> Create<T>(DocumentSources sources,DocumentDefinition<T> definition,bool verifiedArchive) where T:Memo
+    {
+        var proof=verifiedArchive?new SzArchive():null;
+        return new SqlDocumentStore<T>(sources,definition,[..definition.Sections.Select(k=>new Rows(k))],proof,proof);
+    }
 
     internal static async Task VerifyAsync<T>(DbConnection db,DbTransaction tx,DocumentSnapshot<T> original,
         DocumentContent<T> input,CancellationToken ct,ISzDirectory? access=null,SinglePayment? single=null) where T:Memo
@@ -189,7 +196,13 @@ public static class SzStore
         var body=input.Body;
         var day=body.Due??input.Header.Date;
         var payer=await Require(new("person",day,Payer:true),body.Payer);
-        var recipient=await Require(new("person",day,Government:body is Fiscal),body.Recipient);
+        // Фильтр ручного поиска не меняет заданного сервером получателя ЕНП.
+        // Видимость лица, проверенность и принадлежность счёта обязательны в обоих случаях.
+        var preset=body is TaxPayment {TaxKind:100} payment && single?.Matches(payment)==true;
+        var retained=original.HasForm && original.Content.Body is TaxPayment prior &&
+            body is TaxPayment current && SzRules.StoredSingle(prior,single) && prior.Recipient==current.Recipient &&
+            prior.Account==current.Account && prior.TaxKind==current.TaxKind && current.Okato=="" && current.Oktmo=="";
+        var recipient=await Require(new("person",day,Government:body is Fiscal && !preset && !retained),body.Recipient);
         if(!payer.Verified || !recipient.Verified)
             throw new DocumentRuleException("Плательщик или получатель не прошёл проверку. Повторите выбор.");
         await Require(new("currency",day),body.Currency);
@@ -199,9 +212,7 @@ public static class SzStore
         if(account.Id!=body.Account || account.Manager!=body.Recipient || account.Currency!=currency || account.Bank<=0)
             throw new DocumentRuleException("Проверьте распорядителя, валюту и хранителя счёта получателя.");
         if(body is Fiscal && account.Country!=188)throw new DocumentRuleException("Для налогового платежа нужен рублёвый счёт в банке РФ.");
-        if(body is TaxPayment {TaxKind:100} payment && single?.RecipientBankId is int expectedBank &&
-           single.Matches(payment) && expectedBank!=account.Bank &&
-           !(original.HasForm && original.Content.Body is TaxPayment prior && SzRules.StoredSingle(prior,single)))
+        if(preset && !retained && single?.RecipientBankId is int expectedBank && expectedBank!=account.Bank)
             throw new DocumentRuleException("Банк счёта ЕНП изменился. Проверьте реквизиты платежа.");
         if (body is Commercial c)
         {

@@ -259,7 +259,7 @@ public sealed partial class SqlDocumentStore<T>
     public Task DeleteFormAsync(DocumentSnapshot<T> original,CancellationToken ct) =>
         RunAsync(original,ct,async (db,tx,scope,current)=>
         {
-            if (!_definition.VerifiedRemovalWithImages || !current.HasForm || !current.Rights.Delete ||
+            if ((!_definition.VerifiedRemovalWithImages && _removal==null) || !current.HasForm || !current.Rights.Delete ||
                 !current.Archive.ImagesComplete || current.Archive.Images.IsEmpty || current.Signs.Signed ||
                 current.Archive.VerifiedDeletionEffect==null || current.Archive.HasChildren || current.Archive.Exported ||
                 !current.Content.Links.Items.IsEmpty)
@@ -269,6 +269,14 @@ public sealed partial class SqlDocumentStore<T>
             var result=await ReadSnapshotAsync(db,tx,scope,current.Id,true,ct);
             if (result.HasForm || !result.Archive.Images.SequenceEqual(current.Archive.Images))
                 throw new DocumentRuleException("Не подтверждена сохранность изображений и карточки.");
+            // Участники удалённой ЭФ переводятся в архивное положение 0, дубли одного лица объединяются.
+            if (_removal!=null && (result.Content.Header!=current.Content.Header || result.Archive.Protected ||
+                result.Archive.HasChildren || result.Archive.Exported || result.Signs.Signed ||
+                !result.Archive.Persons.SequenceEqual(current.Archive.Persons) ||
+                !result.Archive.CardPersons.SequenceEqual(current.Archive.Persons) ||
+                !current.Content.Links.Matches(result.Content.Links) || !current.Content.Sections.Matches(result.Content.Sections) ||
+                !await _removal.CanRemoveAsync(db,tx,Type,current.Id,scope.Actor,null,[..current.Archive.Images],ct)))
+                throw new DocumentRuleException("Изменились карточка, связи или зависимые записи. Удаление отменено.");
             return result;
         });
 }

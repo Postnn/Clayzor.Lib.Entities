@@ -103,3 +103,10 @@ internal interface ISqlFinancialVisibility
 {
     Task<bool> IsCompleteAsync(DbConnection db,DbTransaction? tx,int type,int id,int actor,CancellationToken ct);
 }
+
+/// <summary>Проверка физических последствий в транзакции документа. После удаления метка ЭФ отсутствует.</summary>
+internal interface ISqlRemovalProof
+{
+    Task<bool> CanRemoveAsync(DbConnection db,DbTransaction tx,int type,int id,int actor,
+        DateTime? stamp,int[] images,CancellationToken ct);
+}

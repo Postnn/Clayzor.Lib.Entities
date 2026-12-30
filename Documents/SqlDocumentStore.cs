@@ -15,6 +15,7 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     // Подтверждение полноты фильтруемого представления — договор конкретного контура и роли.
     // Без отдельной реализации снятие завершающей подписи остаётся закрытым даже при нуле строк.
     private readonly ISqlFinancialVisibility? _visibility;
+    private readonly ISqlRemovalProof? _removal;
     private int Type => _definition.Map.Type;
 
     /// <inheritdoc/>
@@ -24,12 +25,13 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
     public SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition) : this(sources,definition,[]) { }
 
     internal SqlDocumentStore(DocumentSources sources,DocumentDefinition<T> definition,ISqlDocumentSection[] sections,
-        ISqlFinancialVisibility? visibility=null)
+        ISqlFinancialVisibility? visibility=null,ISqlRemovalProof? removal=null)
     {
         _sources=sources;
         _definition=definition;
         _sections=[..sections];
         _visibility=visibility;
+        _removal=removal;
         if (!definition.Sections.SequenceEqual(sections.Select(x=>x.Key)))
             throw new DocumentRuleException("Не настроены источники секций.");
     }
@@ -213,7 +215,7 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
                     var card=associations.Where(x=>x.Position==0).Select(x=>x.Id).Distinct().Order().ToImmutableArray();
                     links=new(id,await sets.ReadAsync<DocumentLink>(),_definition.Bases);
                     var images=(await sets.ReadAsync<int>()).ToImmutableArray();
-                    var safe=_definition.VerifiedRemovalWithImages && meta.CanRemove && !images.IsEmpty &&
+                    var safe=(_definition.VerifiedRemovalWithImages || _removal!=null) && meta.CanRemove && !images.IsEmpty &&
                         !row.Printed && !row.HasChildren && !row.Exported && links.Items.IsEmpty;
                     archive=new(row.Protected,row.HasChildren,row.Exported,_definition.VerifiedRemovalWithImages,
                         images,people,safe ? $"Будет удалена только электронная форма. Карточка и изображения ({images.Length}) сохранятся." : null,card);
@@ -232,6 +234,13 @@ public sealed partial class SqlDocumentStore<T> : IDocumentStore<T> where T:clas
         var sections=new List<IDocumentSection>();
         foreach(var section in _sections)
             sections.Add(await section.ReadAsync(db,tx,id,scope.Actor,ct));
+        if(_removal!=null && archive.VerifiedDeletionEffect!=null)
+        {
+            var safe=!archive.Protected && !signs.Signed && audit.BodyUtc.HasValue &&
+                await _removal.CanRemoveAsync(db,tx,Type,id,scope.Actor,audit.BodyUtc,[..archive.Images],ct);
+            archive=archive with {ImagesComplete=safe,VerifiedDeletionEffect=safe?
+                archive.VerifiedDeletionEffect+" Участники электронной формы останутся в карточке.":null};
+        }
         var writable=meta.CanWrite && meta.CanCompare;
         var rights=new DocumentRights(writable,
             writable,writable,meta.CanDescribe,archive.VerifiedDeletionEffect!=null && !signs.Signed,grants.CanInsert || grants.CanDelete);
