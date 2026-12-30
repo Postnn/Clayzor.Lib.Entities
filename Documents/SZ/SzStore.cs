@@ -338,8 +338,11 @@ public static class SzStore
     public static async Task<DateOnly> DateForVat<T>(DocumentContent<T> input,Func<DocumentLink,Task<Choice>> load) where T:Memo
     {
         var bases=new List<Choice>();
-        foreach(var link in input.Links.Items.Where(x=>x.FieldId is 74 or 550 && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
-            bases.Add(await load(link));
+        // В архиве встречаются связи других типов СЗ. Сохраняем их, не запрашивая по чужому полю.
+        int? field=input.Body switch {Domestic=>74,Correspondent=>550,_=>null};
+        if(field.HasValue)
+            foreach(var link in input.Links.Items.Where(x=>x.FieldId==field && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
+                bases.Add(await load(link));
         return Settlement.VatDate(input.Header.Date,input.Body.Due??DateOnly.FromDateTime(DateTime.Today),bases);
     }
 
