@@ -21,7 +21,7 @@ public sealed class SqlBankJournal(DocumentSources sources,Func<string?> remoteA
             new {Client=(int?)null,Org=(int?)null},ct)];
     }
 
-    private async Task<bool> Network(CancellationToken ct)
+    private async Task<bool> Network(CancellationToken ct,bool marking=false)
     {
         var ip=remoteAddress();
         if(string.IsNullOrWhiteSpace(ip))return false;
@@ -29,7 +29,12 @@ public sealed class SqlBankJournal(DocumentSources sources,Func<string?> remoteA
         {
             return (await sources.Users.QueryRequiredAsync<int>(SQLQueries.BankNetwork,new {ip},ct)).Single()==1;
         }
-        catch(Exception) when(!ct.IsCancellationRequested){return false;}
+        catch(Exception e) when(!ct.IsCancellationRequested)
+        {
+            // Сбой проверки до транзакции не отзывает доступ к уже выданному пакету.
+            if(marking)throw new DocumentWriteException("Проверка рабочей сети недоступна. Отметки не менялись.",false,e);
+            return false;
+        }
     }
 
     private async Task<T> Run<T>(int? expected,Func<Access,Task<T>> action,CancellationToken ct)
@@ -137,7 +142,7 @@ public sealed class SqlBankJournal(DocumentSources sources,Func<string?> remoteA
     /// <inheritdoc/>
     public async Task Mark(BankPackage package,CancellationToken ct)
     {
-        if(!await Network(ct))throw Denied();
+        if(!await Network(ct,marking:true))throw Denied();
         await Run(package.Source.Actor,async a=>
         {
             var fresh=await a.Build(package.Source,package.Ids,remoteAddress());
