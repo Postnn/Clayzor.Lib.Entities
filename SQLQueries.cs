@@ -4533,7 +4533,7 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                l.КодЛицаПотомка AS ChildId, -- код потомка
                l.От AS StorageFrom, -- включительное начало
                l.До AS StorageTo, -- исключительное окончание
-               l.Описание AS Description, -- описание до 50 символов
+               l.Описание AS Description, -- описание до 300 символов
                l.Параметр AS Parameter, -- параметр места работы 0/1/2
                l.Изменил AS ChangedBy, -- сотрудник последнего изменения
                l.Изменено AS ChangedAt, -- UTC-дата последнего изменения
@@ -9276,7 +9276,7 @@ ELSE
 
     /// <summary>Печатный бланк. Карточка и связь на дату документа, склонение только при однозначном результате.</summary>
     internal const string VacationPrintNames = """
-        DECLARE @last nvarchar(100), @initials nvarchar(12), @post nvarchar(50), @to nvarchar(100), @title nvarchar(50);
+        DECLARE @last nvarchar(100), @initials nvarchar(12), @post nvarchar(300), @to nvarchar(100), @title nvarchar(300);
         SELECT @last=ФамилияРус,@initials=UPPER(ISNULL(LEFT(NULLIF(ИмяРус,''),1)+'.','')+ISNULL(LEFT(NULLIF(ОтчествоРус,''),1)+'.',''))
         FROM dbo.vwКарточкиФизЛиц WHERE КодЛица=@Director AND От<=@Date AND @Date<До;
         IF @@ROWCOUNT=1 AND NULLIF(@last,'') IS NOT NULL EXEC dbo.sp_ФамилияВДательномПадеже @last,1,@to OUT;
