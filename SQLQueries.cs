@@ -196,12 +196,15 @@ public static class SQLQueries
 
     internal const string SzCurrencies = """
         SELECT КодВалюты Id, КодКлассификатораБукв Title FROM dbo.Валюты
-        WHERE (@Id IS NULL OR КодВалюты=@Id) ORDER BY КодКлассификатораБукв
+        WHERE (@Id IS NULL OR КодВалюты=@Id)
+          AND (@Id IS NOT NULL OR КодКлассификатораБукв LIKE @Search)
+        ORDER BY КодКлассификатораБукв,КодВалюты
         """;
 
     internal const string SzVat = """
         SELECT КодСтавкиНДС Id, СтавкаНДС Title, Величина Fraction FROM dbo.СтавкиНДС
         WHERE (@Id IS NULL OR КодСтавкиНДС=@Id)
+          AND (@Id IS NOT NULL OR СтавкаНДС LIKE @Search)
           AND (ДействуетС IS NULL OR ДействуетС<=@Date) AND (ДействуетДо IS NULL OR @Date<ДействуетДо)
           AND (ISNULL(КодТерритории,0)=0 OR КодТерритории IN
               (SELECT КодТерритории FROM dbo.vwЛица WHERE КодЛица IN (@Manager,@Other)))
