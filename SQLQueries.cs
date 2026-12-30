@@ -749,6 +749,279 @@ public static class SQLQueries
             """;
     }
 
+    /// <summary>Область одной ветви статей проверяется до чтения, без расширения при неверном корне.</summary>
+    private const string BudgetLineScope = """
+        DECLARE @budgetRoot TABLE(Id int PRIMARY KEY,L int,R int);
+        IF @RootId>0
+        BEGIN
+          INSERT @budgetRoot SELECT КодСтатьиБюджета,L,R FROM dbo.vwСтатьиБюджета WHERE КодСтатьиБюджета=@RootId;
+          IF @@ROWCOUNT<>1 RAISERROR(N'Недоступная ветвь статей бюджета.',16,1);
+        END;
+        IF @Actor<=0 RAISERROR(N'Не определён сотрудник.',16,1);
+        """;
+
+    /// <summary>Чтение статей через DS_doc. Предикат создаёт только серверный построитель ClayTree.</summary>
+    internal static string ReadBudgetLines(BudgetLines.BudgetLineRead mode, bool audit, string? predicate)
+    {
+        var target = mode switch
+        {
+            BudgetLines.BudgetLineRead.Level => "ISNULL(VisibleParent,0)=@Id",
+            BudgetLines.BudgetLineRead.Selected or BudgetLines.BudgetLineRead.Path => "Id IN @Ids",
+            BudgetLines.BudgetLineRead.Filter => string.IsNullOrWhiteSpace(predicate) ? "1=1" : predicate,
+            BudgetLines.BudgetLineRead.Branch => "EXISTS (SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R)",
+            BudgetLines.BudgetLineRead.Parents => "(@Id=0 OR NOT EXISTS(SELECT 1 FROM Nodes a WHERE a.Id=@Id AND n.L BETWEEN a.L AND a.R)) AND (" + (predicate ?? "1=1") + ")",
+            BudgetLines.BudgetLineRead.Reopen => "VisibleParent IS NULL OR VisibleParent IN @Ids OR Id IN @Ids",
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        var limit = mode switch
+        {
+            BudgetLines.BudgetLineRead.Filter => "TOP (100)",
+            BudgetLines.BudgetLineRead.Parents => "TOP (50)",
+            _ => ""
+        };
+        var paths = mode is BudgetLines.BudgetLineRead.Path or BudgetLines.BudgetLineRead.Filter or BudgetLines.BudgetLineRead.Reopen
+            ? "OR EXISTS(SELECT 1 FROM Hits h WHERE h.L BETWEEN n.L AND n.R)" : "";
+        var auditFields = audit ? ", b.Изменил ChangedBy, b.Изменено ChangedAt" : "";
+        var table = audit ? "JOIN dbo.vwСтатьиБюджета b ON b.КодСтатьиБюджета=v.КодСтатьиБюджета" : "";
+        return BudgetLineScope + $"""
+            ;WITH Area AS (
+                SELECT v.КодСтатьиБюджета Id, v.СтатьяБюджета Name, v.Parent, v.L, v.R,
+                    CONVERT(nvarchar(12),v.КодСтатьиБюджета)+N' '+v.СтатьяБюджета QuickText {auditFields}
+                FROM dbo.vwСтатьиБюджета v {table}
+                WHERE (@RootId=0 OR EXISTS (SELECT 1 FROM @budgetRoot r WHERE v.L>=r.L AND v.R<=r.R))
+            ), Nodes AS (
+                SELECT a.*, parentRow.Id VisibleParent
+                FROM Area a LEFT JOIN Area parentRow ON parentRow.Id=a.Parent AND parentRow.L<a.L AND parentRow.R>a.R
+            ), Hits AS (
+                SELECT {limit} n.Id,n.L,COUNT(*) OVER() Total FROM Nodes n WHERE ({target})
+                {(mode is BudgetLines.BudgetLineRead.Filter or BudgetLines.BudgetLineRead.Parents ? "ORDER BY n.L" : "")}
+            )
+            SELECT n.*, CAST(CASE WHEN m.Id IS NULL THEN 0 ELSE 1 END AS bit) Match, m.Total,
+              CAST(CASE WHEN EXISTS (SELECT 1 FROM Nodes c WHERE c.VisibleParent=n.Id) THEN 1 ELSE 0 END AS bit) HasChildren
+            FROM Nodes n LEFT JOIN Hits m ON m.Id=n.Id WHERE m.Id IS NOT NULL {paths}
+            ORDER BY n.L
+            """;
+    }
+
+    /// <summary>Быстрый поиск по точному коду или названию с литеральными масками.</summary>
+    internal const string BudgetLineQuick = """
+        (CONVERT(varchar(12),Id)=@Phrase OR Name LIKE @Prefix+
+          REPLACE(REPLACE(REPLACE(@Phrase,'[','[[]'),'%','[%]'),'_','[_]')+'%' ESCAPE '\')
+        """;
+
+    /// <summary>Изменение статьи под проверкой исходных снимков; nested-set обслуживают триггеры.</summary>
+    internal static string ChangeBudgetLine(BudgetLines.BudgetLineAction action)
+    {
+        var permission = action switch
+        {
+            BudgetLines.BudgetLineAction.Create or BudgetLines.BudgetLineAction.Copy => "INSERT",
+            BudgetLines.BudgetLineAction.Delete => "DELETE",
+            _ => "UPDATE"
+        };
+        const string permissionObject = "dbo.vwСтатьиБюджета";
+        var command = action switch
+        {
+            BudgetLines.BudgetLineAction.Create or BudgetLines.BudgetLineAction.Copy => """
+                INSERT dbo.vwСтатьиБюджета(СтатьяБюджета,Parent) VALUES (@Name,@Parent);
+                SET @Result=CONVERT(int,@@IDENTITY);
+                """,
+            BudgetLines.BudgetLineAction.Edit => """
+                IF ISNULL(@Parent,0)=ISNULL(@OldParent,0)
+                    UPDATE dbo.vwСтатьиБюджета SET СтатьяБюджета=@Name WHERE КодСтатьиБюджета=@Id;
+                ELSE
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@Parent WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET СтатьяБюджета=@Name WHERE КодСтатьиБюджета=@Id;
+                END
+                """,
+            BudgetLines.BudgetLineAction.Move => "UPDATE dbo.vwСтатьиБюджета SET Parent=@Parent WHERE КодСтатьиБюджета=@Id;",
+            BudgetLines.BudgetLineAction.Reorder => """
+                IF @UseNextPosition=1
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@Id;
+                ELSE IF @AppendAfterEnd=1
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@DropId WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET Parent=@OldParent WHERE КодСтатьиБюджета=@Id;
+                END
+                ELSE IF @After=1
+                BEGIN
+                    UPDATE dbo.vwСтатьиБюджета SET L=@DropL WHERE КодСтатьиБюджета=@Id;
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@DropId;
+                END
+                ELSE
+                    UPDATE dbo.vwСтатьиБюджета SET L=@PositionL WHERE КодСтатьиБюджета=@Id;
+                """,
+            BudgetLines.BudgetLineAction.Delete => "DELETE dbo.vwСтатьиБюджета WHERE КодСтатьиБюджета=@Id;",
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        return $"""
+            SET XACT_ABORT ON;
+            SET NOCOUNT ON;
+            BEGIN TRY
+              BEGIN TRANSACTION;
+              IF ISNULL(HAS_PERMS_BY_NAME('{permissionObject}','OBJECT','{permission}'),0)<>1
+                RAISERROR(N'Право на операцию отозвано.',16,1);
+              DECLARE @Result int=@Id;
+              DECLARE @visible TABLE(Id int PRIMARY KEY,L int,R int);
+              INSERT @visible SELECT v.КодСтатьиБюджета,v.L,v.R
+              FROM dbo.vwСтатьиБюджета p WITH(UPDLOCK,HOLDLOCK)
+              JOIN dbo.vwСтатьиБюджета v ON v.КодСтатьиБюджета=p.КодСтатьиБюджета
+              WHERE @Actor>0 AND (@RootId=0 OR EXISTS
+                (SELECT 1 FROM dbo.vwСтатьиБюджета r WHERE r.КодСтатьиБюджета=@RootId AND v.L>=r.L AND v.R<=r.R));
+              IF @Actor<=0 OR (@RootId>0 AND NOT EXISTS(SELECT 1 FROM @visible WHERE Id=@RootId))
+                OR (@Id>0 AND NOT EXISTS(SELECT 1 FROM @visible v JOIN dbo.vwСтатьиБюджета p ON p.КодСтатьиБюджета=v.Id
+                  WHERE v.Id=@Id AND v.L=@L AND v.R=@R AND ISNULL(p.Изменено,'19000101')=ISNULL(@Stamp,'19000101')
+                    AND ISNULL(p.Parent,0)=ISNULL(@OldParent,0) AND p.СтатьяБюджета=@Original))
+                OR (@Target>0 AND NOT EXISTS(SELECT 1 FROM @visible v JOIN dbo.vwСтатьиБюджета p ON p.КодСтатьиБюджета=v.Id
+                    WHERE v.Id=@Target AND v.L=@TargetL AND v.R=@TargetR AND ISNULL(p.Изменено,'19000101')=ISNULL(@TargetStamp,'19000101')))
+                OR (@RootId>0 AND @ChangingParent=1 AND (@Parent IS NULL OR @Id=@RootId))
+                OR (@ChangingParent=1 AND @Id>0 AND @Creating=0 AND @TargetL BETWEEN @L AND @R)
+                RAISERROR(N'Изменились данные или область доступа. Обновите дерево.',16,1);
+              IF @CheckName=1 AND (NULLIF(LTRIM(RTRIM(@Name)),'') IS NULL OR LEN(@Name)>50)
+                RAISERROR(N'Проверьте название статьи.',16,1);
+              IF @CheckName=1 AND EXISTS(SELECT v.Id FROM @visible v JOIN dbo.vwСтатьиБюджета p ON p.КодСтатьиБюджета=v.Id
+                    WHERE (@Creating=1 OR v.Id<>@Id) AND p.СтатьяБюджета=@Name
+                      AND ISNULL(p.Parent,0)=ISNULL(@Parent,0))
+                RAISERROR(N'У этого родителя уже есть статья с таким названием.',16,1);
+              IF @Sorting=1 AND (@DropId IS NULL OR NOT EXISTS(
+                  SELECT 1 FROM @visible v JOIN dbo.vwСтатьиБюджета p ON p.КодСтатьиБюджета=v.Id
+                  WHERE v.Id=@DropId AND v.L=@DropL AND v.R=@DropR AND ISNULL(p.Изменено,'19000101')=ISNULL(@DropStamp,'19000101')
+                  AND ISNULL(p.Parent,0)=ISNULL(@OldParent,0)))
+                  RAISERROR(N'Изменилась цель перестановки.',16,1);
+              IF @Sorting=1 AND NOT EXISTS(SELECT 1 FROM dbo.vwСтатьиБюджета t
+                   WHERE t.КодСтатьиБюджета=@Target AND ISNULL(t.Parent,0)=ISNULL(@OldParent,0))
+                 RAISERROR(N'Изменилась группа соседних статей.',16,1);
+              {command}
+              IF @Result IS NULL OR (@Deleting=0 AND NOT EXISTS(
+                  SELECT 1 FROM dbo.vwСтатьиБюджета p LEFT JOIN dbo.vwСтатьиБюджета a ON a.КодСтатьиБюджета=p.Parent
+                  WHERE p.КодСтатьиБюджета=@Result AND p.СтатьяБюджета=@Name
+                   AND ISNULL(p.Parent,0)=ISNULL(@Parent,0) AND p.R>p.L
+                   AND (p.Parent IS NULL OR (a.L<p.L AND a.R>p.R))))
+                RAISERROR(N'Результат операции не подтверждён.',16,1);
+              IF @Deleting=1 AND EXISTS(SELECT 1 FROM dbo.vwСтатьиБюджета WHERE КодСтатьиБюджета=@Result)
+                RAISERROR(N'Удаление не подтверждено.',16,1);
+              IF @Sorting=1 AND NOT EXISTS(
+                  SELECT 1 FROM dbo.vwСтатьиБюджета s CROSS JOIN dbo.vwСтатьиБюджета t
+                  WHERE s.КодСтатьиБюджета=@Id AND t.КодСтатьиБюджета=@DropId AND s.R-s.L=@R-@L
+                    AND ISNULL(t.Parent,0)=ISNULL(@OldParent,0)
+                    AND ((@After=1 AND s.L>t.R) OR (@After=0 AND s.R<t.L))
+                    AND NOT EXISTS(SELECT 1 FROM dbo.vwСтатьиБюджета x
+                      WHERE ISNULL(x.Parent,0)=ISNULL(@OldParent,0)
+                      AND ((x.L>s.R AND x.R<t.L) OR (x.L>t.R AND x.R<s.L))))
+                  RAISERROR(N'Позиция относительно цели не подтверждена.',16,1);
+              IF @Deleting=0 AND EXISTS (
+                  SELECT 1 FROM dbo.vwСтатьиБюджета s OUTER APPLY
+                    (SELECT TOP 1 p.КодСтатьиБюджета Id FROM dbo.vwСтатьиБюджета p
+                     WHERE p.L<s.L AND p.R>s.R ORDER BY p.L DESC) nearest
+                  WHERE s.КодСтатьиБюджета=@Result AND ISNULL(nearest.Id,0)<>ISNULL(s.Parent,0))
+                  RAISERROR(N'Непосредственный родитель статьи не подтверждён.',16,1);
+              IF @Deleting=0 AND EXISTS (SELECT 1 FROM dbo.vwСтатьиБюджета c
+                    JOIN dbo.vwСтатьиБюджета a ON a.КодСтатьиБюджета=c.Parent
+                    WHERE c.L<=a.L OR c.R>=a.R OR c.L>=c.R)
+                  RAISERROR(N'Нарушена вложенность статей.',16,1);
+              COMMIT TRANSACTION;
+              SELECT @Result;
+            END TRY
+            BEGIN CATCH
+              IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+              DECLARE @message nvarchar(2048);
+              SET @message=ERROR_MESSAGE();
+              RAISERROR(N'%s',16,1,@message);
+            END CATCH
+            """;
+    }
+
+    /// <summary>Копирование всех потомков корня одной транзакцией с картой старых и новых кодов.</summary>
+    internal const string CopyBudgetLineDescendants = """
+        SET XACT_ABORT ON;
+        SET NOCOUNT ON;
+        BEGIN TRY
+          BEGIN TRANSACTION;
+          IF ISNULL(HAS_PERMS_BY_NAME('dbo.vwСтатьиБюджета','OBJECT','INSERT'),0)<>1
+            RAISERROR(N'Право на копирование отозвано.',16,1);
+          DECLARE @sourceRow TABLE(Id int,L int,R int,Parent int NULL);
+          DECLARE @targetRow TABLE(Id int,L int,R int,Parent int NULL);
+          INSERT @sourceRow SELECT КодСтатьиБюджета,L,R,Parent FROM dbo.vwСтатьиБюджета WITH(UPDLOCK,HOLDLOCK) WHERE КодСтатьиБюджета=@Source;
+          INSERT @targetRow SELECT КодСтатьиБюджета,L,R,Parent FROM dbo.vwСтатьиБюджета WITH(UPDLOCK,HOLDLOCK) WHERE КодСтатьиБюджета=@Target;
+          IF @Actor<=0 OR @Source=@Target
+            OR NOT EXISTS(SELECT 1 FROM @sourceRow WHERE Id=@Source AND Parent IS NULL AND L=@SourceL AND R=@SourceR AND R-L>1)
+            OR NOT EXISTS(SELECT 1 FROM @targetRow WHERE Id=@Target AND Parent IS NULL AND L=@TargetL AND R=@TargetR AND R-L=1)
+            RAISERROR(N'Источник или пустой корень назначения изменился.',16,1);
+          DECLARE @SnapshotXml xml=@Snapshot;
+          DECLARE @input TABLE(OldId int PRIMARY KEY,OldParent int,Name nvarchar(50),L int);
+          INSERT @input SELECT n.value('@id','int'),n.value('@p','int'),n.value('@name','nvarchar(50)'),n.value('@l','int')
+            FROM @SnapshotXml.nodes('/n') x(n);
+          IF (SELECT COUNT(*) FROM @input)=0 OR
+            (SELECT COUNT(*) FROM @input)<>(SELECT COUNT(*) FROM dbo.vwСтатьиБюджета WHERE L>@SourceL AND R<@SourceR)
+            OR EXISTS(SELECT OldId,OldParent,Name,L FROM @input
+              EXCEPT SELECT КодСтатьиБюджета,Parent,СтатьяБюджета,L FROM dbo.vwСтатьиБюджета WHERE L>@SourceL AND R<@SourceR)
+            RAISERROR(N'Состав исходной ветви изменился.',16,1);
+          DECLARE @map TABLE(OldId int PRIMARY KEY,NewId int,OldParent int,L int);
+          INSERT @map VALUES(@Source,@Target,NULL,@SourceL);
+          WHILE EXISTS(SELECT 1 FROM @input i WHERE NOT EXISTS(SELECT 1 FROM @map m WHERE m.OldId=i.OldId))
+          BEGIN
+            DECLARE @old int,@parent int,@new int,@name nvarchar(50),@left int;
+            SELECT TOP 1 @old=i.OldId,@parent=i.OldParent,@name=i.Name,@left=i.L FROM @input i
+              JOIN @map m ON m.OldId=i.OldParent WHERE NOT EXISTS(SELECT 1 FROM @map x WHERE x.OldId=i.OldId) ORDER BY i.L;
+            IF @old IS NULL RAISERROR(N'Нарушена связность копируемой ветви.',16,1);
+            DECLARE @newParent int;
+            SELECT @newParent=NewId FROM @map WHERE OldId=@parent;
+            INSERT dbo.vwСтатьиБюджета(СтатьяБюджета,Parent) VALUES(@name,@newParent);
+            SET @new=CONVERT(int,@@IDENTITY);
+            IF @new IS NULL RAISERROR(N'Не получен код копии.',16,1);
+            INSERT @map VALUES(@old,@new,@parent,@left);
+          END;
+          IF (SELECT COUNT(*) FROM @map)<>(SELECT COUNT(*) FROM @input)+1
+            RAISERROR(N'Копирование не подтверждено.',16,1);
+          COMMIT TRANSACTION;
+          SELECT @Target;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+          DECLARE @copyMessage nvarchar(2048);
+          SET @copyMessage=ERROR_MESSAGE();
+          RAISERROR(N'%s',16,1,@copyMessage);
+        END CATCH
+        """;
+
+    /// <summary>Алфавитная сортировка только прямых детей через штатную процедуру.</summary>
+    internal const string SortBudgetLineChildren = """
+        SET XACT_ABORT ON;
+        SET NOCOUNT ON;
+        BEGIN TRY
+          BEGIN TRANSACTION;
+          IF ISNULL(HAS_PERMS_BY_NAME('dbo.vwСтатьиБюджета','OBJECT','UPDATE'),0)<>1
+            RAISERROR(N'Право на сортировку отозвано.',16,1);
+          IF @Actor<=0 OR NOT EXISTS(SELECT 1 FROM dbo.vwСтатьиБюджета WITH(UPDLOCK,HOLDLOCK)
+            WHERE КодСтатьиБюджета=@Id AND Parent IS NULL AND L=@L AND R=@R AND R>L+1
+              AND ISNULL(Изменено,'19000101')=ISNULL(@Stamp,'19000101'))
+            RAISERROR(N'Корень сортировки изменился.',16,1);
+          EXEC sp_TreeSort @TabName=N'СтатьиБюджета',@SortColumn=N'СтатьяБюджета',
+            @IDColumn=N'КодСтатьиБюджета',@SortingChildren=0,@Value=@Id;
+          COMMIT TRANSACTION;
+          SELECT @Id;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+          DECLARE @sortMessage nvarchar(2048);
+          SET @sortMessage=ERROR_MESSAGE();
+          RAISERROR(N'%s',16,1,@sortMessage);
+        END CATCH
+        """;
+
+    /// <summary>Личное раскрытие дерева V3 с приоритетом настроек клиента.</summary>
+    internal const string BudgetLineStateRead = """
+        SELECT TOP (1) ISNULL(Значение,'') FROM dbo.vwНастройки
+        WHERE @Actor>0 AND Параметр='BLineTreeTemplate' AND КодНастройкиОбщей=0
+          AND КодНастройкиКлиента IN (0,@Clid) ORDER BY КодНастройкиКлиента DESC
+        """;
+
+    /// <summary>Сохранение только личного состояния BLineTreeTemplate.</summary>
+    internal const string BudgetLineStateSave = """
+        INSERT dbo.vwНастройки(КодНастройкиКлиента,КодНастройкиОбщей,Параметр,Значение)
+        SELECT @Clid,0,'BLineTreeTemplate',@Value WHERE @Actor>0
+        """;
+
     // DS_person. Сохраняем размер выходного varchar(50) из GetCaption.
     internal const string PersonSoapCaption = """
         SELECT CONVERT(varchar(50), Кличка) AS Value
@@ -4260,7 +4533,7 @@ SELECT CONVERT(int, dbo.fn_БухгалтерскийУчет(@PersonId)); -- 1,
                l.КодЛицаПотомка AS ChildId, -- код потомка
                l.От AS StorageFrom, -- включительное начало
                l.До AS StorageTo, -- исключительное окончание
-               l.Описание AS Description, -- описание до 300 символов
+               l.Описание AS Description, -- описание до 50 символов
                l.Параметр AS Parameter, -- параметр места работы 0/1/2
                l.Изменил AS ChangedBy, -- сотрудник последнего изменения
                l.Изменено AS ChangedAt, -- UTC-дата последнего изменения
@@ -9003,7 +9276,7 @@ ELSE
 
     /// <summary>Печатный бланк. Карточка и связь на дату документа, склонение только при однозначном результате.</summary>
     internal const string VacationPrintNames = """
-        DECLARE @last nvarchar(100), @initials nvarchar(12), @post nvarchar(300), @to nvarchar(100), @title nvarchar(300);
+        DECLARE @last nvarchar(100), @initials nvarchar(12), @post nvarchar(50), @to nvarchar(100), @title nvarchar(50);
         SELECT @last=ФамилияРус,@initials=UPPER(ISNULL(LEFT(NULLIF(ИмяРус,''),1)+'.','')+ISNULL(LEFT(NULLIF(ОтчествоРус,''),1)+'.',''))
         FROM dbo.vwКарточкиФизЛиц WHERE КодЛица=@Director AND От<=@Date AND @Date<До;
         IF @@ROWCOUNT=1 AND NULLIF(@last,'') IS NOT NULL EXEC dbo.sp_ФамилияВДательномПадеже @last,1,@to OUT;
