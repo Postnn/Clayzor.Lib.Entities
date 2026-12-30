@@ -11,7 +11,7 @@ namespace Clayzor.Lib.Entities.Documents.Payments.Bank;
 public sealed class SqlBankJournal(DocumentSources sources,Func<string?> remoteAddress):IBankJournal
 {
     private const string View="dbo.vwБанкКлиентДокументы";
-    private static DocumentRuleException Denied()=>new("Не подтверждены полномочия, БК или организация.");
+    private static DocumentRuleException Denied()=>new("Не подтверждены полномочия, БК или организация.",accessRevoked:true);
 
     /// <inheritdoc/>
     public async Task<BankClient[]> Clients(CancellationToken ct)
