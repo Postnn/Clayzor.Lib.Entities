@@ -253,7 +253,7 @@ public static class SzStore
         }
         if(body is Contributions fund && original.Content.Body is Contributions old && old.Distributed!=fund.Distributed)
             throw new DocumentRuleException("Распределяемая сумма доступна только для чтения.");
-        var agreement=input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 549 or 175);
+        var agreement=input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 63 or 549 or 175);
         var contract=agreement?.BasisId;
         if(agreement!=null && body is Commercial party)
         {
@@ -265,7 +265,7 @@ public static class SzStore
             var field=body is Domestic?74:body is Correspondent?550:176;
             var filter=new SzFilter("basis",day,field,Other:original.Type.Code);
             var active=input.Links.Items.Where(x=>x.FieldId==field).ToDictionary(x=>x.BasisId);
-            var passport=input.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
+            var passport=input.Links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
             if(passport!=null)
             {
                 if(contract==null)throw new DocumentRuleException("Проверьте договор паспорта сделки.");
@@ -339,10 +339,8 @@ public static class SzStore
     {
         var bases=new List<Choice>();
         // В архиве встречаются связи других типов СЗ. Сохраняем их, не запрашивая по чужому полю.
-        int? field=input.Body switch {Domestic=>74,Correspondent=>550,_=>null};
-        if(field.HasValue)
-            foreach(var link in input.Links.Items.Where(x=>x.FieldId==field && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
-                bases.Add(await load(link));
+        foreach(var link in input.Links.DeclaredBases.Where(x=>x.FieldId is 74 or 550 && x.BasisType is 2283 or 2070 or 2078 or 2145 or 2176 or 2077))
+            bases.Add(await load(link));
         return Settlement.VatDate(input.Header.Date,input.Body.Due??DateOnly.FromDateTime(DateTime.Today),bases);
     }
 

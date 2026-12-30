@@ -59,6 +59,8 @@ public sealed class DocumentLinks
     public int DocumentId { get; }
     /// <summary>Текущая проекция, включая связи, которые эта форма не изменяет.</summary>
     public ImmutableArray<DocumentLink> Items { get; }
+    /// <summary>Основания полей, объявленных текущим типом. Для проверки версии и записи нужен полный Items.</summary>
+    public IEnumerable<DocumentLink> DeclaredBases => Items.Where(x=>x.FieldId is int fieldId && _rules.ContainsKey(fieldId));
     /// <summary>Подтверждена полнота.</summary>
     public bool Complete { get; }
     /// <summary>Явные удаления по исходным идентификаторам.</summary>

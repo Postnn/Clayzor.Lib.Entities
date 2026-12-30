@@ -47,7 +47,7 @@ public static class Agreements
             links=links.Set(field,new BasisChoice(contract.Id,contract.Kind));
         if(party.Currency==null && contract.Currency>0)party=party with {Currency=contract.Currency};
         var accounts=new HashSet<int>();
-        foreach(var link in links.Items.Where(x=>x.BasisType==2324 && x.FieldId!=null))
+        foreach(var link in links.DeclaredBases.Where(x=>x.BasisType==2324))
         {
             var item=await Require(link.FieldId!.Value,link.BasisId);
             SzRules.RequireAttachment(party,day,id,item);

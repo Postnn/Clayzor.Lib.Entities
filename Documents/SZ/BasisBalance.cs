@@ -13,8 +13,8 @@ public static class BasisBalance
     {
         if(body.Amount is not decimal memo || body.Currency is not int currency)return [];
         var notes=new List<string>();
-        var contract=links.Items.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
-        var selected=links.Items.Where(x=>x.FieldId is 74 or 176 or 550 && (Sale(x.BasisType) || Bill(x.BasisType)))
+        var contract=links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        var selected=links.DeclaredBases.Where(x=>x.FieldId is 74 or 176 or 550 && (Sale(x.BasisType) || Bill(x.BasisType)))
             .Select(x=>x.BasisId).Distinct().ToArray();
         if(contract!=null)
         {
