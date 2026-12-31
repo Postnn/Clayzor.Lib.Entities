@@ -152,6 +152,9 @@ public static class DapperColumnMapper
         RegisterColumnMap<Inventory.NetSocketLookup>();
         RegisterColumnMap<Persons.PersonSaveIssue>();
         RegisterColumnMap<BudgetLines.BudgetLine>();
+        RegisterColumnMap<Transactions.FinancialTransaction>();
+        RegisterColumnMap<Transactions.TransactionSearchRow>();
+        RegisterColumnMap<Transactions.TransactionDocumentLookup>();
         _initialized = true;
     }
 

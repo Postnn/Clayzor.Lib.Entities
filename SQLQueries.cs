@@ -8,6 +8,380 @@ namespace Clayzor.Lib.Entities;
 /// </summary>
 public static class SQLQueries
 {
+    /// <summary>Полная проекция финансовой операции из vwТранзакции на DS_doc.</summary>
+    public const string SELECT_ФинансовыеОперации = """
+        SELECT КодТранзакции, -- идентификатор операции
+               КодТипаТранзакции, -- конкретный тип, не группа
+               КодГруппыТиповТранзакций, -- группа типа
+               Дата, -- дата операции
+               КодДокументаОснования, -- основание
+               КодДокументаПодтверждения, -- подтверждение
+               КодДокументаДоговора, -- договор
+               КодДокументаПриложения, -- приложение
+               КодДокументаСФ, -- скрытый счёт-фактура
+               КодХранителяДо, -- скрытый хранитель ДО
+               КодХранителяПосле, -- скрытый хранитель ПОСЛЕ
+               КодЛицаДО, -- лицо до операции
+               КодЛицаПОСЛЕ, -- лицо после операции
+               КодСкладаДО, -- склад до операции
+               КодСкладаПОСЛЕ, -- склад после операции
+               КодБизнесПроектаДО, -- проект до операции
+               КодБизнесПроектаПОСЛЕ, -- проект после операции
+               СуммаРуб, -- рублёвая сумма
+               КодВалюты, -- валюта; 0 означает УЕ
+               Сумма, -- сумма в валюте операции
+               КодРесурса, -- ресурс
+               Количество, -- количество ресурса
+               Примечание, -- назначение
+               Изменил, -- сотрудник последнего изменения
+               Изменено -- метка изменения UTC и версия записи
+        FROM dbo.vwТранзакции
+        """;
+
+    /// <summary>Конкретный существующий тип операции и его группа.</summary>
+    public const string SELECT_ТипФинансовойОперации = """
+        SELECT КодТипаТранзакции AS Id, -- конкретный тип
+               КодГруппыТиповТранзакций AS GroupId -- группа выбранного типа
+        FROM dbo.ТипыТранзакций
+        WHERE КодТипаТранзакции=@TypeId
+        """;
+
+    /// <summary>Блокируемый снимок существующей записи внутри транзакции записи.</summary>
+    public const string SELECT_ФинансоваяОперацияДляЗаписи = SELECT_ФинансовыеОперации + """
+         WITH (UPDLOCK,HOLDLOCK) WHERE КодТранзакции=@Id
+        """;
+
+    /// <summary>Создание через рабочее представление с последующей обязательной сверкой прочитанной строки.</summary>
+    public const string INSERT_ФинансоваяОперация = """
+        SET NOCOUNT ON;
+        INSERT INTO dbo.vwТранзакции
+            (КодТипаТранзакции,Дата,КодДокументаОснования,КодДокументаПодтверждения,
+             КодДокументаДоговора,КодДокументаПриложения,КодЛицаДО,КодЛицаПОСЛЕ,
+             КодСкладаДО,КодСкладаПОСЛЕ,КодБизнесПроектаДО,КодБизнесПроектаПОСЛЕ,
+             СуммаРуб,КодВалюты,Сумма,КодРесурса,Количество,Примечание,Изменил,Изменено)
+        VALUES
+            (@TypeId,@Date,@BasisDocumentId,@ProofDocumentId,@ContractDocumentId,@AnnexDocumentId,
+             @PersonBeforeId,@PersonAfterId,@StoreBeforeId,@StoreAfterId,@ProjectBeforeId,@ProjectAfterId,
+             @AmountRub,@CurrencyId,@Amount,@ResourceId,@Quantity,@Description,@ChangedBy,GETUTCDATE());
+        SELECT COALESCE(CONVERT(int,SCOPE_IDENTITY()),CONVERT(int,@@IDENTITY)); -- INSTEAD OF создаёт identity в области триггера
+        """;
+
+    private static readonly IReadOnlyDictionary<string, string> FinancialUpdateColumns =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [nameof(Transactions.FinancialTransaction.TypeId)] = "КодТипаТранзакции=@TypeId",
+            [nameof(Transactions.FinancialTransaction.Date)] = "Дата=@Date",
+            [nameof(Transactions.FinancialTransaction.BasisDocumentId)] = "КодДокументаОснования=@BasisDocumentId",
+            [nameof(Transactions.FinancialTransaction.ProofDocumentId)] = "КодДокументаПодтверждения=@ProofDocumentId",
+            [nameof(Transactions.FinancialTransaction.ContractDocumentId)] = "КодДокументаДоговора=@ContractDocumentId",
+            [nameof(Transactions.FinancialTransaction.AnnexDocumentId)] = "КодДокументаПриложения=@AnnexDocumentId",
+            [nameof(Transactions.FinancialTransaction.PersonBeforeId)] = "КодЛицаДО=@PersonBeforeId",
+            [nameof(Transactions.FinancialTransaction.PersonAfterId)] = "КодЛицаПОСЛЕ=@PersonAfterId",
+            [nameof(Transactions.FinancialTransaction.StoreBeforeId)] = "КодСкладаДО=@StoreBeforeId",
+            [nameof(Transactions.FinancialTransaction.StoreAfterId)] = "КодСкладаПОСЛЕ=@StoreAfterId",
+            [nameof(Transactions.FinancialTransaction.ProjectBeforeId)] = "КодБизнесПроектаДО=@ProjectBeforeId",
+            [nameof(Transactions.FinancialTransaction.ProjectAfterId)] = "КодБизнесПроектаПОСЛЕ=@ProjectAfterId",
+            [nameof(Transactions.FinancialTransaction.AmountRub)] = "СуммаРуб=@AmountRub",
+            [nameof(Transactions.FinancialTransaction.CurrencyId)] = "КодВалюты=@CurrencyId",
+            [nameof(Transactions.FinancialTransaction.Amount)] = "Сумма=@Amount",
+            [nameof(Transactions.FinancialTransaction.ResourceId)] = "КодРесурса=@ResourceId",
+            [nameof(Transactions.FinancialTransaction.Quantity)] = "Количество=@Quantity",
+            [nameof(Transactions.FinancialTransaction.Description)] = "Примечание=@Description"
+        };
+
+    /// <summary>Строит UPDATE только из разрешённых изменившихся свойств после блокировки и сверки снимка.</summary>
+    internal static string UpdateFinancialOperation(IEnumerable<string> properties)
+    {
+        var assignments = properties.Select(property => FinancialUpdateColumns.TryGetValue(property, out var sql)
+            ? sql : throw new ArgumentOutOfRangeException(nameof(properties))).ToArray();
+        return $"""
+            SET NOCOUNT ON;
+            UPDATE dbo.vwТранзакции
+            SET {string.Join(",", assignments)},
+                Изменил=@ChangedBy,
+                Изменено=CASE WHEN Изменено IS NOT NULL AND GETUTCDATE()<=Изменено
+                    THEN DATEADD(ms,4,Изменено) ELSE GETUTCDATE() END
+            WHERE КодТранзакции=@Id;
+            SELECT @@ROWCOUNT; -- строка заблокирована и заранее сверена с полным исходным снимком
+            """;
+    }
+
+    /// <summary>Удаление через рабочее представление после блокировки и сверки исходного снимка.</summary>
+    public const string DELETE_ФинансоваяОперация = """
+        SET NOCOUNT ON;
+        DELETE FROM dbo.vwТранзакции WHERE КодТранзакции=@Id;
+        SELECT @@ROWCOUNT; -- ровно одна заблокированная исходная запись
+        """;
+
+    /// <summary>Серверная проекция поиска операций со справочными подписями и четырьмя документами.</summary>
+    public const string SELECT_ФинансовыеОперацииПоиск = """
+        SELECT t.КодТранзакции AS Id, -- код операции
+               t.Дата AS Date, -- дата операции
+               t.Изменено AS ChangedAt, -- метка изменения UTC
+               t.Сумма AS Amount, -- сумма в валюте
+               t.СуммаРуб AS AmountRub, -- рублёвая сумма
+               t.КодВалюты AS CurrencyId, -- код валюты, включая 0
+               t.КодТипаТранзакции AS TypeId, -- тип операции
+               t.КодГруппыТиповТранзакций AS GroupId, -- группа типа
+               t.КодЛицаДО AS PersonBeforeId, -- код лица ДО
+               t.КодЛицаПОСЛЕ AS PersonAfterId, -- код лица ПОСЛЕ
+               managerBefore.КодРаспорядителя AS ManagerBeforeId, -- распорядитель счёта ДО
+               managerAfter.КодРаспорядителя AS ManagerAfterId, -- распорядитель счёта ПОСЛЕ
+               t.КодБизнесПроектаДО AS ProjectBeforeId, -- проект ДО
+               t.КодБизнесПроектаПОСЛЕ AS ProjectAfterId, -- проект ПОСЛЕ
+               t.КодДокументаОснования AS BasisDocumentId, -- основание
+               t.КодДокументаПодтверждения AS ProofDocumentId, -- подтверждение
+               t.КодДокументаДоговора AS ContractDocumentId, -- договор
+               t.КодДокументаПриложения AS AnnexDocumentId, -- приложение
+               t.КодСкладаДО AS StoreBeforeId, -- склад ДО
+               t.КодСкладаПОСЛЕ AS StoreAfterId, -- склад ПОСЛЕ
+               t.Изменил AS ChangedBy, -- изменивший сотрудник
+               t.Примечание AS Description, -- назначение
+               proof.КодТипаДокумента AS ProofTypeId, -- тип доступного подтверждения
+               CASE WHEN personBefore.КодЛица IS NULL THEN NULL WHEN personBefore.БИК<>'' OR personBefore.SWIFT<>'' THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END AS BankBefore, -- банк прямого лица ДО
+               CASE WHEN personAfter.КодЛица IS NULL THEN NULL WHEN personAfter.БИК<>'' OR personAfter.SWIFT<>'' THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END AS BankAfter, -- банк прямого лица ПОСЛЕ
+               CASE WHEN personBefore.КодЛица IS NULL THEN NULL WHEN personBefore.КодТерритории<>188 THEN CONVERT(bit,0) WHEN personBefore.ИНН IS NULL THEN NULL WHEN personBefore.ИНН NOT LIKE '99%' THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END AS ResidentBefore, -- резидент ДО по формуле legacy
+               CASE WHEN personAfter.КодЛица IS NULL THEN NULL WHEN personAfter.КодТерритории<>188 THEN CONVERT(bit,0) WHEN personAfter.ИНН IS NULL THEN NULL WHEN personAfter.ИНН NOT LIKE '99%' THEN CONVERT(bit,1) ELSE CONVERT(bit,0) END AS ResidentAfter, -- резидент ПОСЛЕ по формуле legacy
+               ISNULL(personBefore.Кличка,N'') AS PersonBeforeName, -- подпись лица ДО
+               ISNULL(personAfter.Кличка,N'') AS PersonAfterName, -- подпись лица ПОСЛЕ
+               ISNULL(projectBefore.БизнесПроект,N'') AS ProjectBeforeName, -- подпись проекта ДО
+               ISNULL(projectAfter.БизнесПроект,N'') AS ProjectAfterName, -- подпись проекта ПОСЛЕ
+               ISNULL(storeBefore.Склад,N'') AS StoreBeforeName, -- подпись склада ДО
+               ISNULL(storeAfter.Склад,N'') AS StoreAfterName, -- подпись склада ПОСЛЕ
+               COALESCE(unit.ЕдиницаРус,CASE WHEN t.КодВалюты=0 THEN N'у.е.' ELSE N'' END,N'') AS Unit, -- единица валюты или ресурса
+               ISNULL(CONVERT(nvarchar(100),proof.НомерДокумента),N'') AS ProofDocumentNumber, -- номер подтверждения
+               ISNULL(basisType.ТипДокумента+N' № '+CONVERT(nvarchar(100),basis.НомерДокумента)+N' от '+CONVERT(nvarchar(10),basis.ДатаДокумента,104),N'') AS BasisDocumentText, -- подпись основания
+               ISNULL(proofType.ТипДокумента+N' № '+CONVERT(nvarchar(100),proof.НомерДокумента)+N' от '+CONVERT(nvarchar(10),proof.ДатаДокумента,104),N'') AS ProofDocumentText, -- подпись подтверждения
+               ISNULL(contractType.ТипДокумента+N' № '+CONVERT(nvarchar(100),contractDoc.НомерДокумента)+N' от '+CONVERT(nvarchar(10),contractDoc.ДатаДокумента,104),N'') AS ContractDocumentText, -- подпись договора
+               ISNULL(annexType.ТипДокумента+N' № '+CONVERT(nvarchar(100),annex.НомерДокумента)+N' от '+CONVERT(nvarchar(10),annex.ДатаДокумента,104),N'') AS AnnexDocumentText -- подпись приложения
+        FROM dbo.vwТранзакции t
+        OUTER APPLY (SELECT TOP 1 s.КодРаспорядителя FROM Справочники.dbo.vwСклады s WHERE s.КодСклада=t.КодСкладаДО) managerBefore
+        OUTER APPLY (SELECT TOP 1 s.КодРаспорядителя FROM Справочники.dbo.vwСклады s WHERE s.КодСклада=t.КодСкладаПОСЛЕ) managerAfter
+        OUTER APPLY (SELECT TOP 1 p.КодЛица,p.КодТерритории,p.ИНН,p.БИК,p.SWIFT,p.Кличка FROM Справочники.dbo.vwЛица p WHERE p.КодЛица=t.КодЛицаДО) personBefore
+        OUTER APPLY (SELECT TOP 1 p.КодЛица,p.КодТерритории,p.ИНН,p.БИК,p.SWIFT,p.Кличка FROM Справочники.dbo.vwЛица p WHERE p.КодЛица=t.КодЛицаПОСЛЕ) personAfter
+        OUTER APPLY (SELECT TOP 1 p.БизнесПроект FROM Справочники.dbo.vwБизнесПроекты p WHERE p.КодБизнесПроекта=t.КодБизнесПроектаДО) projectBefore
+        OUTER APPLY (SELECT TOP 1 p.БизнесПроект FROM Справочники.dbo.vwБизнесПроекты p WHERE p.КодБизнесПроекта=t.КодБизнесПроектаПОСЛЕ) projectAfter
+        OUTER APPLY (SELECT TOP 1 s.Склад FROM Справочники.dbo.vwСклады s WHERE s.КодСклада=t.КодСкладаДО) storeBefore
+        OUTER APPLY (SELECT TOP 1 s.Склад FROM Справочники.dbo.vwСклады s WHERE s.КодСклада=t.КодСкладаПОСЛЕ) storeAfter
+        OUTER APPLY (SELECT TOP 1 ei.ЕдиницаРус FROM Справочники.dbo.Ресурсы r INNER JOIN Справочники.dbo.ЕдиницыИзмерения ei ON ei.КодЕдиницыИзмерения=r.КодЕдиницыИзмерения WHERE r.КодРесурса=t.КодВалюты) unit
+        OUTER APPLY (SELECT TOP 1 d.КодДокумента,d.КодТипаДокумента,d.НомерДокумента,d.ДатаДокумента FROM dbo.vwДокументы d WHERE d.КодДокумента=t.КодДокументаПодтверждения) proof
+        OUTER APPLY (SELECT TOP 1 d.КодДокумента,d.КодТипаДокумента,d.НомерДокумента,d.ДатаДокумента FROM dbo.vwДокументы d WHERE d.КодДокумента=t.КодДокументаОснования) basis
+        OUTER APPLY (SELECT TOP 1 d.КодДокумента,d.КодТипаДокумента,d.НомерДокумента,d.ДатаДокумента FROM dbo.vwДокументы d WHERE d.КодДокумента=t.КодДокументаДоговора) contractDoc
+        OUTER APPLY (SELECT TOP 1 d.КодДокумента,d.КодТипаДокумента,d.НомерДокумента,d.ДатаДокумента FROM dbo.vwДокументы d WHERE d.КодДокумента=t.КодДокументаПриложения) annex
+        OUTER APPLY (SELECT TOP 1 dt.ТипДокумента FROM dbo.ТипыДокументов dt WHERE dt.КодТипаДокумента=proof.КодТипаДокумента) proofType
+        OUTER APPLY (SELECT TOP 1 dt.ТипДокумента FROM dbo.ТипыДокументов dt WHERE dt.КодТипаДокумента=basis.КодТипаДокумента) basisType
+        OUTER APPLY (SELECT TOP 1 dt.ТипДокумента FROM dbo.ТипыДокументов dt WHERE dt.КодТипаДокумента=contractDoc.КодТипаДокумента) contractType
+        OUTER APPLY (SELECT TOP 1 dt.ТипДокумента FROM dbo.ТипыДокументов dt WHERE dt.КодТипаДокумента=annex.КодТипаДокумента) annexType
+        """;
+
+    /// <summary>Типы операций для фильтра и редактора на DS_doc.</summary>
+    public const string SELECT_ТипыФинансовыхОпераций = """
+        SELECT КодТипаТранзакции AS Id, -- код конкретного типа
+               ТипТранзакции AS Name, -- название типа
+               КодГруппыТиповТранзакций AS GroupId -- группа типа
+        FROM dbo.ТипыТранзакций
+        ORDER BY ТипТранзакции
+        """;
+
+    /// <summary>Позиции претензии с исходным количеством и суммой без НДС.</summary>
+    public const string SELECT_ПозицииПретензииФинансовойОперации = """
+        SELECT КодПозицииПретензии AS Id,КодРесурса AS ResourceId,Количество AS Quantity,
+               ISNULL(СуммаБезНДС,0) AS Total,0 AS Agent1,КодЕдиницыИзмерения AS UnitId,
+               CAST(NULL AS int) AS VatRateId
+        FROM dbo.vwПозицииПретензий WHERE КодДокумента=@Id
+        """;
+
+    /// <summary>Товары ТТН с ресурсом, единицей, ставкой и обеими складскими сторонами.</summary>
+    public const string SELECT_ТоварыИсточникаФинансовойОперации = """
+        SELECT КодДвиженияНаСкладе AS Id,КодРесурса AS ResourceId,Количество AS Quantity,
+               Всего AS Total,0 AS Agent1,КодЕдиницыИзмерения AS UnitId,КодСтавкиНДС AS VatRateId,
+               КодСкладаОтправителя AS StoreBeforeId,КодСкладаПолучателя AS StoreAfterId
+        FROM dbo.vwДвиженияНаСкладах
+        WHERE КодДокумента=@Id
+        ORDER BY Порядок,КодДвиженияНаСкладе
+        """;
+
+    /// <summary>Позиции услуг акта или ТТН с ключами корректировочного совпадения.</summary>
+    public const string SELECT_УслугиИсточникаФинансовойОперации = """
+        SELECT КодОказаннойУслуги AS Id,КодРесурса AS ResourceId,Количество AS Quantity,
+               Всего AS Total,Агент1 AS Agent1,КодЕдиницыИзмерения AS UnitId,КодСтавкиНДС AS VatRateId
+        FROM dbo.vwОказанныеУслуги
+        WHERE КодДокумента=@Id
+        ORDER BY Порядок,КодОказаннойУслуги
+        """;
+
+    /// <summary>Блокируемая версия исходного документа перед заменой финансовых строк.</summary>
+    public const string SELECT_ВерсияИсточникаФинансовойОперации = """
+        SELECT КодДокумента AS Id,Изменено AS ChangedAt FROM dbo.vwДокументы WITH(UPDLOCK,HOLDLOCK)
+        WHERE КодДокумента=@Id
+        """;
+
+    /// <summary>Фактический тип доступного источника.</summary>
+    public const string SELECT_ТипИсточникаФинансовойОперации =
+        "SELECT КодТипаДокумента FROM dbo.vwДокументы WHERE КодДокумента=@Id";
+
+    /// <summary>Шапка источника finop и признак наследования от договора 2039.</summary>
+    public const string SELECT_ШапкаИсточникаФинансовойОперации = """
+        SELECT d.КодДокумента AS Id,d.КодТипаДокумента AS TypeId,d.ДатаДокумента AS Date,
+               d.Описание AS Description,d.Изменено AS ChangedAt,
+               CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM dbo.ТипыДокументов t
+                   JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=2039
+                   WHERE t.КодТипаДокумента=d.КодТипаДокумента AND root.L<=t.L AND root.R>=t.R)
+                   THEN 1 ELSE 0 END) AS IsContract
+        FROM dbo.vwДокументы d WHERE d.КодДокумента=@Id
+        """;
+
+    /// <summary>Метаданные только нужных полей источника; физические имена не придумываются.</summary>
+    public const string SELECT_ПоляИсточникаФинансовойОперации = """
+        SELECT КодПоляДокумента AS Id,КодТипаДокумента AS DocumentType,КолонкаТаблицы AS [Column],
+               КодТипаПоля AS Kind,Обязательность AS Required,ЧислоДесятичныхЗнаков AS Scale,
+               Рассчетное AS Calculated,МножественныйВыбор AS Multiple,NULL AS Size,ПолеДокумента AS Label,
+               ПорядокПоляДокумента AS [Order]
+        FROM dbo.ПоляДокументов WHERE КодТипаДокумента=@TypeId
+        """;
+
+    /// <summary>Полная физическая строка ЭФ источника для DocumentValues.</summary>
+    public const string SELECT_ДанныеИсточникаФинансовойОперации =
+        "SELECT * FROM dbo.vwДокументыДанные WHERE КодДокумента=@Id";
+
+    /// <summary>Обе стороны связей источника с типами и кодами полей.</summary>
+    public const string SELECT_СвязиИсточникаФинансовойОперации = """
+        SELECT s.КодПоляДокумента AS FieldId,s.КодДокументаОснования AS BasisId,
+               s.КодДокументаВытекающего AS ChildId,ISNULL(b.КодТипаДокумента,0) AS BasisType,
+               ISNULL(c.КодТипаДокумента,0) AS ChildType,
+               CONVERT(bit,CASE WHEN b.КодТипаДокумента IS NULL THEN 0 WHEN EXISTS(
+                   SELECT 1 FROM dbo.ТипыДокументов bt JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=2039
+                   WHERE bt.КодТипаДокумента=b.КодТипаДокумента AND root.L<=bt.L AND root.R>=bt.R)
+                   THEN 1 ELSE 0 END) AS BasisIsContract
+        FROM dbo.vwСвязиДокументов s
+        LEFT JOIN dbo.vwДокументы b ON b.КодДокумента=s.КодДокументаОснования
+        LEFT JOIN dbo.vwДокументы c ON c.КодДокумента=s.КодДокументаВытекающего
+        WHERE s.КодДокументаОснования=@Id OR s.КодДокументаВытекающего=@Id
+        ORDER BY s.КодСвязиДокументов
+        """;
+
+    /// <summary>Коды операций с тем же подтверждением, исключая текущий редактор.</summary>
+    public const string SELECT_ДубликатыФинансовойОперации = """
+        SELECT КодТранзакции FROM dbo.vwТранзакции
+        WHERE КодДокументаПодтверждения=@DocumentId AND КодТранзакции<>@ExcludeId
+        ORDER BY КодТранзакции
+        """;
+
+    /// <summary>Документы финансовой операции с обеими сторонами, типами, выполненностью и прямой связью.</summary>
+    public const string SELECT_ДокументыФинансовойОперации = """
+        SELECT TOP (@LimitPlusOne)
+               d.КодДокумента, -- идентификатор
+               d.НазваниеДокумента, -- название
+               d.НомерДокумента, -- номер
+               d.ДатаДокумента, -- дата
+               d.КодТипаДокумента AS TypeId, -- фактический тип
+               data.Money1 AS Money, -- сумма основания
+               COALESCE(unit1.ЕдиницаРус,unit2.ЕдиницаРус,N'') AS CurrencySymbol -- ресурс 1 затем 2
+        FROM dbo.vwДокументы d
+        OUTER APPLY (SELECT TOP 1 x.Money1,x.КодРесурса1,x.КодРесурса2
+                     FROM dbo.vwДокументыДанные x WHERE x.КодДокумента=d.КодДокумента) data
+        LEFT JOIN Справочники.dbo.Ресурсы r1 ON r1.КодРесурса=data.КодРесурса1
+        LEFT JOIN Справочники.dbo.ЕдиницыИзмерения unit1 ON unit1.КодЕдиницыИзмерения=r1.КодЕдиницыИзмерения
+        LEFT JOIN Справочники.dbo.Ресурсы r2 ON r2.КодРесурса=data.КодРесурса2
+        LEFT JOIN Справочники.dbo.ЕдиницыИзмерения unit2 ON unit2.КодЕдиницыИзмерения=r2.КодЕдиницыИзмерения
+        WHERE (@Id=0 OR d.КодДокумента=@Id)
+          AND (@Search=N'' OR d.НазваниеДокумента LIKE N'%'+@Search+N'%' OR d.НомерДокумента LIKE N'%'+@Search+N'%')
+          AND (@PersonBeforeId IS NULL OR EXISTS (SELECT 1 FROM dbo.vwЛицаДокументов p
+               WHERE p.КодДокумента=d.КодДокумента AND p.КодЛица=@PersonBeforeId))
+          AND (@PersonAfterId IS NULL OR EXISTS (SELECT 1 FROM dbo.vwЛицаДокументов p
+               WHERE p.КодДокумента=d.КодДокумента AND p.КодЛица=@PersonAfterId))
+          AND (@RequireCompleted=0 OR EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s
+               WHERE s.КодДокумента=d.КодДокумента AND s.ТипПодписи=1 AND s.КодИзображенияДокумента IS NULL))
+          AND (@Kind<>1 OR
+               @TransactionTypeId=1 AND d.КодТипаДокумента IN (2294,2327,2295,2328,2329) OR
+               @TransactionTypeId=12 AND d.КодТипаДокумента=2296 OR
+               @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (1,12))
+          AND (@Kind<>2 OR
+               @TransactionTypeId=1 AND d.КодТипаДокумента IN (2098,2066,2259,2339) OR
+               @TransactionTypeId=12 AND d.КодТипаДокумента IN (2145,2078) OR
+               @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (1,12))
+          AND (@Kind<>3 OR EXISTS (SELECT 1 FROM dbo.ТипыДокументов selectedType
+               JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=2039
+               WHERE selectedType.КодТипаДокумента=d.КодТипаДокумента
+                 AND root.L<=selectedType.L AND root.R>=selectedType.R))
+          AND (@Kind<>4 OR d.КодТипаДокумента=2324)
+          AND (@Kind<>4 OR @ContractDocumentId IS NULL OR EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов link
+               WHERE link.КодДокументаОснования=@ContractDocumentId AND link.КодДокументаВытекающего=d.КодДокумента))
+        ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    /// <summary>Склады finop с независимыми распорядителем, хранителем, периодом и иерархией ресурса.</summary>
+    public const string SELECT_СкладыФинансовойОперации = """
+        SELECT TOP (@LimitPlusOne) s.КодСклада AS Id, -- код склада
+               s.Склад AS Name, -- наименование
+               s.IBAN AS Iban, -- счёт
+               t.Псевдоним AS TypeName, -- тип
+               r.РесурсРус AS Resource, -- ресурс
+               k.Кличка AS Keeper, -- хранитель
+               m.Кличка AS Manager -- распорядитель
+        FROM dbo.vwСклады s
+        JOIN dbo.ТипыСкладов t ON t.КодТипаСклада=s.КодТипаСклада
+        JOIN dbo.Ресурсы r ON r.КодРесурса=s.КодРесурса
+        LEFT JOIN dbo.vwЛица k ON k.КодЛица=s.КодХранителя
+        LEFT JOIN dbo.vwЛица m ON m.КодЛица=s.КодРаспорядителя
+        WHERE s.КодТипаСклада BETWEEN 1 AND 9
+          AND (@Id=0 OR s.КодСклада=@Id)
+          AND (@Search=N'' OR s.Склад LIKE N'%'+@Search+N'%' OR s.IBAN LIKE N'%'+@Search+N'%')
+          AND (@PersonId IS NULL OR s.КодРаспорядителя=@PersonId)
+          AND (@KeeperId IS NULL OR s.КодХранителя=@KeeperId)
+          AND ISNULL(s.От,'19800101')<=@Day AND ISNULL(s.До,'20500101')>@Day
+          AND (@ResourceId IS NULL OR EXISTS (SELECT 1 FROM dbo.Ресурсы selected
+               WHERE selected.КодРесурса=@ResourceId AND r.L<=selected.L AND r.R>=selected.R))
+          AND (s.КодРаспорядителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) a
+               WHERE a.КодЛица=s.КодРаспорядителя))
+          AND (s.КодХранителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) a
+               WHERE a.КодЛица=s.КодХранителя))
+        ORDER BY s.Склад,s.КодСклада
+        """;
+
+    /// <summary>Проект выбранного лица для каскада finop.</summary>
+    public const string SELECT_ПроектЛицаФинансовойОперации =
+        "SELECT КодБизнесПроекта FROM dbo.vwЛица WHERE КодЛица=@Id";
+
+    /// <summary>Точность валюты из ресурса для курса платежа.</summary>
+    public const string SELECT_ТочностьВалютыФинансовойОперации =
+        "SELECT Точность FROM dbo.Ресурсы WHERE КодРесурса=@Id";
+
+    /// <summary>Фактические распорядитель и хранитель выбранного склада.</summary>
+    public const string SELECT_КонтекстСкладаФинансовойОперации =
+        "SELECT КодРаспорядителя AS ManagerId,КодХранителя AS KeeperId FROM dbo.vwСклады WHERE КодСклада=@Id";
+
+    /// <summary>Конвертация суммы в RUB штатной функцией ресурсов.</summary>
+    public const string SELECT_КонвертацияВРубли =
+        "SELECT dbo.fn_MoneyConverter(@Source,@Destination,@Amount,@Date,2)";
+
+    /// <summary>Признак обязательного курса по коду ЦБ РФ.</summary>
+    public const string SELECT_КодЦБРФВалюты = "SELECT КодЦБРФ FROM dbo.Валюты WHERE КодВалюты=@Source";
+
+    /// <summary>Финансовые типы документов для подтверждений на DS_doc.</summary>
+    public const string SELECT_ФинансовыеТипыДокументов = """
+        SELECT КодТипаДокумента AS Id, -- код типа документа
+               ТипДокумента AS Name -- название типа
+        FROM dbo.ТипыДокументов
+        WHERE Финансовый>0
+        ORDER BY ТипДокумента
+        """;
+
+    /// <summary>Типы выписки по свежим ролям; роли вычисляются отдельно на DS_user.</summary>
+    public const string SELECT_ТипыВыписки = """
+        SELECT DISTINCT КодТипаОтчётаПоСкладам AS Id, -- код типа отчёта
+               ТипОтчётаПоСкладам AS Name -- название отчёта
+        FROM dbo.ТипыОтчётовПоСкладам
+        WHERE КодРоли1 IN @Roles OR КодРоли2 IN @Roles
+        """;
+
+    /// <summary>Уникальные распорядители для компаний выписки.</summary>
+    public const string SELECT_КомпанииВыписки = """
+        SELECT DISTINCT КодРаспорядителя AS Id, -- код лица
+               Распорядитель AS Name -- название компании
+        FROM dbo.vwОтчётыПоСкладам
+        """;
+
     /// <summary>Возможные результаты создания исследования. Совпадение имени само по себе не доказывает авторство.</summary>
     internal const string MedicalInsertCandidates = """
         SELECT КодМедицинскогоАнализа FROM dbo.МедицинскиеАнализы
@@ -149,6 +523,12 @@ public static class SQLQueries
     internal static string ResourceChoicesSql => ResourceArea + $"""
         SELECT {ResourceProjection}, CAST(1 AS bit) AS TextMatch
         FROM dbo.Ресурсы r WHERE r.КодРесурса IN @Choices AND {ResourceScopePredicate} AND {ResourcePersonPredicate}
+        """;
+
+    /// <summary>Коды effective roles текущего пользователя на DS_user.</summary>
+    public const string SELECT_КодыТекущихРолей = """
+        SELECT КодРоли -- идентификатор действующей роли
+        FROM fn_ТекущиеРоли()
         """;
 
     /// <summary>Эффективные разрешения в текущей базе. NULL и неизвестный объект запрещают изменение.</summary>

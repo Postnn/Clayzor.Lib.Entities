@@ -147,6 +147,17 @@ public sealed class Employee : ILookupEntity
             commandType: CommandType.Text, cancellationToken: ct));
     }
 
+    /// <summary>Возвращает коды effective roles после повторного подтверждения Windows/SQL principal.</summary>
+    public static async Task<IReadOnlyCollection<int>> GetCurrentRoleIdsAsync(DbManager db,
+        string? windowsPrincipal, CancellationToken cancellationToken = default)
+    {
+        if (await GetCurrentAsync(db, windowsPrincipal, cancellationToken) is null)
+            throw new UnauthorizedAccessException("Не удалось определить сотрудника.");
+        var roles = await db.QueryRequiredAsync<int>(SQLQueries.SELECT_КодыТекущихРолей,
+            null, cancellationToken);
+        return roles.ToArray();
+    }
+
     /// <summary>Проверяет роль после свежего подтверждения Windows/SQL principal.</summary>
     public static Task<bool> HasRoleAsync(
         DbManager db,
