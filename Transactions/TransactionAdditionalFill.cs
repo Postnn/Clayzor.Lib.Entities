@@ -1,4 +1,5 @@
 using Clayzor.Lib.DALC;
+using Clayzor.Lib.Entities.Documents;
 
 namespace Clayzor.Lib.Entities.Transactions;
 
@@ -72,7 +73,8 @@ public static partial class TransactionFill
             target.ProjectAfterId = source.DocumentTypeId == (int)ТипыДокументов.Акт_списания ? null : source.ProjectAfter;
             target.Description = source.Description;
             target.StoreBeforeId = line.StoreBeforeId;
-            target.StoreAfterId = source.DocumentTypeId == (int)ТипыДокументов.Акт_списания ? -3 : line.StoreAfterId;
+            target.StoreAfterId = source.DocumentTypeId == (int)ТипыДокументов.Акт_списания
+                ? (int)Склады.Потери : line.StoreAfterId;
             target.ResourceId = line.ResourceId;
             if (source.DocumentTypeId == (int)ТипыДокументов.Претензия)
             {
@@ -120,10 +122,10 @@ public static partial class TransactionFill
         var before = source.TypeId == (int)ТипыДокументов.Претензия ? source.Int(1351) :
             personField is int first ? source.Int(first) : null;
         var after = source.TypeId == (int)ТипыДокументов.Претензия ? source.Int(1352) : before;
-        int? contract = source.TypeId == (int)ТипыДокументов.Производство ? Link(source, 835, true) :
-            source.TypeId == (int)ТипыДокументов.Претензия ? Link(source, 1353, true) : null;
+        int? contract = source.TypeId == (int)ТипыДокументов.Производство ? Link(source, 835, true, false) :
+            source.TypeId == (int)ТипыДокументов.Претензия ? Link(source, 1353, true, false) : null;
         SourceSnapshot? agreement = source.TypeId == (int)ТипыДокументов.Претензия && contract is int id
-            ? await ReadSource(documents, id, token) : null;
+            ? await ReadAgreement(documents, id, token) : null;
         return new()
         {
             DocumentTypeId = source.TypeId,
@@ -138,7 +140,7 @@ public static partial class TransactionFill
             ProjectAfter = source.TypeId == (int)ТипыДокументов.Акт_списания ? null : await Project(people, after, token),
             Basis = source.TypeId == (int)ТипыДокументов.Акт_перемещения ? Link(source, 1804, false, false) : null,
             Contract = contract,
-            Annex = source.TypeId == (int)ТипыДокументов.Претензия ? Link(source, 1360, false) : null,
+            Annex = source.TypeId == (int)ТипыДокументов.Претензия ? Link(source, 1360, false, true) : null,
             ContractAvailable = agreement is not null,
             ContractUsesUe = agreement?.Flag("Flag1") == true,
             ContractCurrencyId = agreement?.IntColumn("КодРесурса2"),
@@ -146,7 +148,13 @@ public static partial class TransactionFill
         };
     }
 
-    private static int? Link(SourceSnapshot source, int field, bool contract, bool annex = true) => source.Links
+    private static async Task<SourceSnapshot?> ReadAgreement(DbManager documents, int id, CancellationToken token)
+    {
+        try { return await ReadSource(documents, id, token); }
+        catch (Exception error) when (error is FormatException or DocumentRuleException) { return null; }
+    }
+
+    private static int? Link(SourceSnapshot source, int field, bool contract, bool annex) => source.Links
         .Where(x => x.ChildId == source.Id && x.FieldId == field && (!contract || x.BasisIsContract) &&
             (!annex || x.BasisType == (int)ТипыДокументов.Приложение_к_договору))
         .Select(x => (int?)x.BasisId).FirstOrDefault();

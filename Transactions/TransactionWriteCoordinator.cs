@@ -116,7 +116,8 @@ public sealed partial class TransactionWriteCoordinator
     public static async Task<TransactionWriteResult> SaveAsync(DbManager documents, DbManager users, DbManager people,
         string? windowsPrincipal, FinancialTransaction? original, FinancialTransaction target,
         IReadOnlyCollection<TransactionWarningKind>? acknowledgedWarnings = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, IReadOnlyCollection<string>? acknowledgedDuplicates = null,
+        bool preserveDocumentCalculation = false)
     {
         var current = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (current is null) throw new UnauthorizedAccessException("Не удалось определить сотрудника.");
@@ -126,14 +127,17 @@ public sealed partial class TransactionWriteCoordinator
         target = target.Clone();
         var type = (await documents.QueryRequiredAsync<TransactionTypeInfo>(SQLQueries.SELECT_ТипФинансовойОперации,
             target, cancellationToken)).SingleOrDefault() ?? throw new FormatException("Выбранный тип операции недоступен.");
-        if (!access.CanWriteGroup(type.GroupId)) throw new UnauthorizedAccessException("Тип вне области текущей роли.");
+        if (!access.CanWriteGroup(current, type.GroupId, original, target))
+            throw new UnauthorizedAccessException("Тип вне области текущей роли.");
         target.GroupId = type.GroupId;
-        NormalizeForSave(target);
+        NormalizeForSave(target, preserveDocumentCalculation);
         await ValidateChangedPersonsAsync(people, original, target, cancellationToken);
         await ValidateChangedDocumentsAsync(documents, original, target, cancellationToken);
-        await ValidateChangedStoresAsync(people, original, target, cancellationToken);
+        await ValidateChangedStoresAsync(people, original, target, cancellationToken, preserveDocumentCalculation);
         await ValidateChangedProjectsAsync(people, users, current, access, original, target, cancellationToken);
-        return await SaveCoreAsync(documents, current, access, original, target, acknowledgedWarnings, cancellationToken);
+        return await SaveCoreAsync(documents, current, access, original, target, acknowledgedWarnings, cancellationToken,
+            acknowledgedDuplicates, preserveDocumentCalculation,
+            ct => Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, ct));
     }
 
     /// <summary>Удаляет только существующую запись с совпадающей исходной версией.</summary>
@@ -144,7 +148,8 @@ public sealed partial class TransactionWriteCoordinator
         var current = await Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, cancellationToken);
         if (current is null) throw new UnauthorizedAccessException("Не удалось определить сотрудника.");
         var access = await TransactionAccess.ReadAsync(documents, current, cancellationToken);
-        return await DeleteCoreAsync(documents, current, access, original, cancellationToken);
+        return await DeleteCoreAsync(documents, current, access, original, cancellationToken,
+            ct => Employee.GetCurrentWithRolesAsync(users, windowsPrincipal, ct));
     }
 
     /// <summary>Сравнивает все сохраняемые пользовательские поля без служебной версии.</summary>
@@ -152,10 +157,10 @@ public sealed partial class TransactionWriteCoordinator
         BusinessFields.Any(field => !Equals(field.Read(original), field.Read(current)));
 
     /// <summary>Применяет только подтверждённые правила ручной записи.</summary>
-    public static void NormalizeForSave(FinancialTransaction target)
+    public static void NormalizeForSave(FinancialTransaction target, bool preserveDocumentCalculation = false)
     {
         target.Description ??= "";
-        if (target.TypeId is 1 or 61 or 62 or 63)
+        if (!preserveDocumentCalculation && target.TypeId is 1 or 61 or 62 or 63)
         {
             target.ResourceId = target.CurrencyId;
             target.Quantity = target.Amount;
@@ -201,7 +206,9 @@ public sealed partial class TransactionWriteCoordinator
 
     internal static async Task<TransactionWriteResult> SaveCoreAsync(DbManager documents, Employee current,
         TransactionAccess access, FinancialTransaction? original, FinancialTransaction value,
-        IReadOnlyCollection<TransactionWarningKind>? acknowledgedWarnings, CancellationToken cancellationToken)
+        IReadOnlyCollection<TransactionWarningKind>? acknowledgedWarnings, CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? acknowledgedDuplicates = null, bool preserveDocumentCalculation = false,
+        Func<CancellationToken, Task<Employee?>>? refreshUser = null)
     {
         var creating = original is null;
         if (creating && !access.CanCreate || !creating && !access.CanEdit)
@@ -212,7 +219,7 @@ public sealed partial class TransactionWriteCoordinator
         target.Id = creating ? 0 : original!.Id;
         target.ChangedBy = current.Id;
         target.ChangedAt = null;
-        NormalizeForSave(target);
+        NormalizeForSave(target, preserveDocumentCalculation);
         if (Validate(target) is { Count: > 0 } errors) throw new FormatException(string.Join("\n", errors));
         var warnings = Warnings(target);
         if (warnings.Count > 0 && !(acknowledgedWarnings ?? []).ToHashSet().SetEquals(warnings))
@@ -225,17 +232,35 @@ public sealed partial class TransactionWriteCoordinator
             FinancialTransaction stored;
             try
             {
+                if (refreshUser is not null)
+                {
+                    var fresh = await refreshUser(cancellationToken) ??
+                        throw new UnauthorizedAccessException("Не удалось подтвердить сотрудника перед записью.");
+                    if (fresh.Id != current.Id) throw new UnauthorizedAccessException("Изменился текущий сотрудник.");
+                    current = fresh;
+                }
                 await RequireGrantAsync(connection, transaction, creating, cancellationToken);
                 var type = await connection.QuerySingleOrDefaultAsync<TransactionTypeInfo>(Command(
                     SQLQueries.SELECT_ТипФинансовойОперации, target, transaction, cancellationToken));
                 if (type is null || type.Id < 0) throw new FormatException("Выбранный тип операции недоступен.");
-                if (!access.CanWriteGroup(type.GroupId) || original is not null && !access.CanWriteGroup(original.GroupId))
+                if (!access.CanWriteGroup(current, type.GroupId, original, target) ||
+                    original is not null && !access.CanWriteGroup(current, original.GroupId, original, target))
                     throw new UnauthorizedAccessException("Тип финансовой операции вне области текущей роли.");
                 target.GroupId = type.GroupId;
+                if (target.ProofDocumentId is > 0)
+                {
+                    var documentId = target.ProofDocumentId.Value;
+                    var duplicates = await TransactionCreationRules.DuplicatesAsync(connection, transaction, documentId,
+                        creating ? 0 : original!.Id, cancellationToken);
+                    if (duplicates.Count > 0 && acknowledgedDuplicates?.Contains(
+                        TransactionDuplicateConfirmationRequiredException.CompositionToken(documentId, duplicates)) != true)
+                        throw new TransactionDuplicateConfirmationRequiredException(
+                            new Dictionary<int, IReadOnlyList<int>> { [documentId] = duplicates });
+                }
                 var id = target.Id;
                 if (!creating)
                 {
-                    var currentRow = await ReadAsync(connection, transaction, id, true, cancellationToken);
+                    var currentRow = await ReadAsync(connection, transaction, current.Id,id, true, cancellationToken);
                     if (currentRow is null)
                     {
                         await transaction.RollbackAsync(CancellationToken.None);
@@ -261,7 +286,7 @@ public sealed partial class TransactionWriteCoordinator
                     if (id <= 0) throw new InvalidOperationException("Не получен код финансовой операции.");
                 }
                 result = new() { Status = TransactionWriteStatus.Saved, Id = id };
-                stored = await ReadAsync(connection, transaction, id, false, cancellationToken) ??
+                stored = await ReadAsync(connection, transaction, current.Id,id, false, cancellationToken) ??
                     throw new InvalidOperationException("Созданная запись не найдена до commit.");
                 if (!SameBusiness(stored, target) || stored.ChangedBy != current.Id || !stored.ChangedAt.HasValue)
                     throw new InvalidOperationException("Запись не совпала с подтверждённым вводом.");
@@ -275,7 +300,7 @@ public sealed partial class TransactionWriteCoordinator
             catch (Exception error) { throw new TransactionCommitUnknownException(result.Id, creating, error); }
             try
             {
-                var saved = await ReadAsync(connection, null, result.Id, false, cancellationToken);
+                var saved = await ReadAsync(connection, null, current.Id,result.Id, false, cancellationToken);
                 return saved is null ? result with { Status = TransactionWriteStatus.ReadFailed } : result with { Transaction = saved };
             }
             catch (Exception)
@@ -286,7 +311,8 @@ public sealed partial class TransactionWriteCoordinator
     }
 
     internal static async Task<TransactionWriteResult> DeleteCoreAsync(DbManager documents, Employee current,
-        TransactionAccess access, FinancialTransaction original, CancellationToken cancellationToken)
+        TransactionAccess access, FinancialTransaction original, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<Employee?>>? refreshUser = null)
     {
         if (current.Id <= 0 || !access.CanDelete)
             throw new UnauthorizedAccessException("Удаление финансовой операции недоступно.");
@@ -295,8 +321,15 @@ public sealed partial class TransactionWriteCoordinator
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             try
             {
+                if (refreshUser is not null)
+                {
+                    var fresh = await refreshUser(cancellationToken) ??
+                        throw new UnauthorizedAccessException("Не удалось подтвердить сотрудника перед удалением.");
+                    if (fresh.Id != current.Id) throw new UnauthorizedAccessException("Изменился текущий сотрудник.");
+                    current = fresh;
+                }
                 await RequireGrantAsync(connection, transaction, false, cancellationToken, deleting: true);
-                var currentRow = await ReadAsync(connection, transaction, original.Id, true, cancellationToken);
+                var currentRow = await ReadAsync(connection, transaction, current.Id,original.Id, true, cancellationToken);
                 if (currentRow is null)
                 {
                     await transaction.RollbackAsync(CancellationToken.None);
@@ -307,12 +340,12 @@ public sealed partial class TransactionWriteCoordinator
                     await transaction.RollbackAsync(CancellationToken.None);
                     return new TransactionWriteResult { Status = TransactionWriteStatus.Conflict, Id = original.Id };
                 }
-                if (!access.CanWriteGroup(currentRow.GroupId))
+                if (!access.CanWriteGroup(current, currentRow.GroupId, original, currentRow))
                     throw new UnauthorizedAccessException("Тип финансовой операции вне области текущей роли.");
                 var count = await connection.ExecuteScalarAsync<int>(Command(SQLQueries.DELETE_ФинансоваяОперация,
                     new { original.Id }, transaction, cancellationToken));
                 if (count != 1) throw new InvalidOperationException("Не подтверждено удаление одной записи.");
-                if (await ReadAsync(connection, transaction, original.Id, false, cancellationToken) is not null)
+                if (await ReadAsync(connection, transaction, current.Id,original.Id, false, cancellationToken) is not null)
                     throw new InvalidOperationException("Запись осталась доступна после удаления.");
             }
             catch
@@ -374,7 +407,8 @@ public sealed partial class TransactionWriteCoordinator
     }
 
     private static async Task ValidateChangedStoresAsync(DbManager people,
-        FinancialTransaction? original, FinancialTransaction target, CancellationToken token)
+        FinancialTransaction? original, FinancialTransaction target, CancellationToken token,
+        bool preserveDocumentCalculation = false)
     {
         var contextChanged = original is null || original.TypeId != target.TypeId || original.Date != target.Date ||
             original.CurrencyId != target.CurrencyId || original.ResourceId != target.ResourceId ||
@@ -384,6 +418,12 @@ public sealed partial class TransactionWriteCoordinator
             var id = before ? target.StoreBeforeId : target.StoreAfterId;
             var previous = before ? original?.StoreBeforeId : original?.StoreAfterId;
             if (id is null || !contextChanged && id == previous) continue;
+            var systemStore = id is (int)Склады.Деньги_в_пути or (int)Склады.Потери;
+            var allowedSide = id != (int)Склады.Потери || !before;
+            var allowedOperation = id == (int)Склады.Деньги_в_пути ? target.GroupId == 1 :
+                target.GroupId == 1 || target.TypeId == (int)ТипыТранзакций.Перемещение;
+            if (systemStore && allowedSide && allowedOperation) continue;
+            if (id < 0) throw new UnauthorizedAccessException("Произвольный служебный склад недопустим.");
             var scope = new TransactionStoreScope
             {
                 PersonId = before ? target.PersonBeforeId : target.PersonAfterId,
@@ -439,10 +479,10 @@ public sealed partial class TransactionWriteCoordinator
         cancellationToken: cancellationToken);
 
     private static Task<FinancialTransaction?> ReadAsync(DbConnection connection, DbTransaction? transaction,
-        int id, bool locked, CancellationToken token) => connection.QuerySingleOrDefaultAsync<FinancialTransaction>(
+        int actor, int id, bool locked, CancellationToken token) => connection.QuerySingleOrDefaultAsync<FinancialTransaction>(
         new CommandDefinition((locked ? SQLQueries.SELECT_ФинансоваяОперацияДляЗаписи :
-            SQLQueries.SELECT_ФинансовыеОперации + " WHERE КодТранзакции=@Id") + " AND @Actor>0",
-            new { Id = id, Actor = 1 }, transaction, commandType: CommandType.Text, cancellationToken: token));
+            SQLQueries.SELECT_ФинансоваяОперацияПоИд) + " AND @Actor>0",
+            new { Id = id, Actor = actor }, transaction, commandType: CommandType.Text, cancellationToken: token));
 
     private static async Task RollbackAsync(DbTransaction transaction)
     {

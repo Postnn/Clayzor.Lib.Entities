@@ -25,6 +25,40 @@ public sealed record TransactionStoreContext
     public int? KeeperId { get; init; }
 }
 
+/// <summary>Участники договора и их склады из электронной формы.</summary>
+public sealed record ContractPartyStores
+{
+    /// <summary>Лицо участника 1.</summary>
+    public int? Person1 { get; init; }
+    /// <summary>Лицо участника 2.</summary>
+    public int? Person2 { get; init; }
+    /// <summary>Лицо участника 3.</summary>
+    public int? Person3 { get; init; }
+    /// <summary>Лицо участника 4.</summary>
+    public int? Person4 { get; init; }
+    /// <summary>Лицо участника 5.</summary>
+    public int? Person5 { get; init; }
+    /// <summary>Лицо участника 6.</summary>
+    public int? Person6 { get; init; }
+    /// <summary>Склад участника 1.</summary>
+    public int? Store1 { get; init; }
+    /// <summary>Склад участника 2.</summary>
+    public int? Store2 { get; init; }
+    /// <summary>Склад участника 3.</summary>
+    public int? Store3 { get; init; }
+    /// <summary>Склад участника 4.</summary>
+    public int? Store4 { get; init; }
+}
+
+/// <summary>Результат поиска лица среди участников договора.</summary>
+public sealed record ContractStoreMatch
+{
+    /// <summary>Лицо найдено среди участников.</summary>
+    public bool Matched { get; init; }
+    /// <summary>Назначенный склад; NULL требует штатного поиска единственного склада.</summary>
+    public int? StoreId { get; init; }
+}
+
 /// <summary>Чтение зависимых полей сторон без DML.</summary>
 public static class TransactionParties
 {
@@ -32,11 +66,11 @@ public static class TransactionParties
     public static async Task<IReadOnlyList<StoreOption>> StoresAsync(DbManager people, TransactionStoreScope scope,
         string? search, int id, int limitPlusOne, CancellationToken token = default)
     {
-        if (scope.PersonId <= 0 || scope.KeeperId <= 0 || scope.ResourceId <= 0 || id < 0 || limitPlusOne is < 1 or > 501)
+        if (scope.PersonId <= 0 || scope.KeeperId <= 0 || scope.ResourceId < 0 || id < 0 || limitPlusOne is < 1 or > 501)
             throw new FormatException("Некорректный контекст склада.");
         var rows = await people.QueryRequiredAsync<StoreOption>(SQLQueries.SELECT_СкладыФинансовойОперации, new
         {
-            scope.PersonId, scope.KeeperId, scope.ResourceId, scope.Day,
+            scope.PersonId, scope.KeeperId, ResourceId = scope.ResourceId is > 0 ? scope.ResourceId : null, scope.Day,
             Search = search?.Trim() ?? "", Id = id, LimitPlusOne = limitPlusOne
         }, token);
         token.ThrowIfCancellationRequested();
@@ -69,5 +103,34 @@ public static class TransactionParties
         var rows = await people.QueryRequiredAsync<TransactionStoreContext>(
             SQLQueries.SELECT_КонтекстСкладаФинансовойОперации, new { Id = storeId }, token);
         return rows.SingleOrDefault();
+    }
+
+    /// <summary>Читает участников и склады договора на подключении документов.</summary>
+    public static async Task<ContractPartyStores?> ContractStoresAsync(DbManager documents, int contractId,
+        CancellationToken token = default)
+    {
+        if (contractId <= 0) return null;
+        var rows = await documents.QueryRequiredAsync<ContractPartyStores>(
+            SQLQueries.SELECT_СтороныИСкладыДоговораФинансовойОперации, new { Id = contractId }, token);
+        return rows.SingleOrDefault();
+    }
+
+    /// <summary>Возвращает склад по первому точному индексу участника; для позиций 5/6 склада нет.</summary>
+    public static ContractStoreMatch MatchContractStore(ContractPartyStores contract, int? personId)
+    {
+        var people = new[] { contract.Person1, contract.Person2, contract.Person3,
+            contract.Person4, contract.Person5, contract.Person6 };
+        if (personId is not > 0) return new();
+        var index = Array.FindIndex(people, x => x == personId) + 1;
+        if (index == 0) return new();
+        var store = index switch
+        {
+            1 => contract.Store1,
+            2 => contract.Store2,
+            3 => contract.Store3,
+            4 => contract.Store4,
+            _ => null
+        };
+        return new() { Matched = true, StoreId = store };
     }
 }

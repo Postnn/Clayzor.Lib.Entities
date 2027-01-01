@@ -33,23 +33,41 @@ public static class CorrectionChain
     {
         if (id <= 0 || expectedType <= 0) throw new FormatException("Некорректный вход цепочки.");
         var visited = new HashSet<int>();
+        var nodes = new Dictionary<int, CorrectionNode>();
+        var pending = new Queue<int>();
+        pending.Enqueue(id);
+        while (pending.Count > 0)
+        {
+            var nodeId = pending.Dequeue();
+            if (visited.Contains(nodeId)) continue;
+            var node = await Node(nodeId, expectedType, read, visited, token);
+            if (node.Previous.Count != node.Previous.Distinct().Count() ||
+                node.Next.Count != node.Next.Distinct().Count())
+                throw new FormatException("Повторяющаяся связь корректировки неоднозначна.");
+            if (node.Previous.Count > 1 || node.Next.Count > 1)
+                throw new FormatException("Ветвление цепочки корректировок запрещено.");
+            nodes.Add(node.Id, node);
+            if (nodes.Count > 100) throw new FormatException("Цепочка корректировок превышает 100 документов.");
+            foreach (var linked in node.Previous.Concat(node.Next))
+                if (!visited.Contains(linked)) pending.Enqueue(linked);
+        }
+        foreach (var node in nodes.Values)
+        {
+            if (node.Previous.Any(previous => !nodes.TryGetValue(previous, out var parent) || !parent.Next.Contains(node.Id)) ||
+                node.Next.Any(next => !nodes.TryGetValue(next, out var child) || !child.Previous.Contains(node.Id)))
+                throw new FormatException("Связи цепочки корректировок не взаимны.");
+        }
+        var heads = nodes.Values.Where(x => x.Previous.Count == 0).ToArray();
+        if (heads.Length != 1) throw new FormatException("Цепочка корректировок не имеет единственного начала.");
         var ids = new List<int>();
-        var current = await Node(id, expectedType, read, visited, token);
-        ids.Add(current.Id);
-        var origin = current;
-        while (current.Previous.Distinct().ToArray() is { Length: > 0 } previous)
+        var current = heads[0];
+        while (true)
         {
-            if (previous.Length > 1) throw new FormatException("Ветвление корректируемых документов запрещено.");
-            current = await Node(previous[0], expectedType, read, visited, token);
-            ids.Insert(0, current.Id);
-        }
-        current = origin;
-        while (current.Next.Distinct().ToArray() is { Length: > 0 } next)
-        {
-            if (next.Length > 1) throw new FormatException("Ветвление корректирующих документов запрещено.");
-            current = await Node(next[0], expectedType, read, visited, token);
             ids.Add(current.Id);
+            if (current.Next.Count == 0) break;
+            current = nodes[current.Next[0]];
         }
+        if (ids.Count != nodes.Count) throw new FormatException("Обнаружен цикл или обрыв корректировок.");
         return new() { Ids = ids };
     }
 
@@ -79,9 +97,9 @@ public static partial class TransactionFill
                 Id = source.Id,
                 TypeId = source.TypeId,
                 Previous = source.Links.Where(x => x.ChildId == source.Id && x.FieldId == field)
-                    .Select(x => x.BasisId).Distinct().ToArray(),
+                    .Select(x => x.BasisId).ToArray(),
                 Next = source.Links.Where(x => x.BasisId == source.Id && x.FieldId == field)
-                    .Select(x => x.ChildId).Distinct().ToArray()
+                    .Select(x => x.ChildId).ToArray()
             };
         }, token);
 }

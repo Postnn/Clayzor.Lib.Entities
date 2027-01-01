@@ -67,6 +67,37 @@ public sealed class TransactionDocumentLookup : ILookupEntity
 /// <summary>Параметризованный подбор документов по правилам legacy finop.</summary>
 public static class TransactionDocuments
 {
+    /// <summary>Возвращает фиксированные типы документов для поиска и правила создания.</summary>
+    public static IReadOnlyList<int> FixedTypes(TransactionDocumentKind kind, int? transactionTypeId)
+    {
+        if (kind == TransactionDocumentKind.Contract) return [(int)ТипыДокументов.Договор];
+        if (kind == TransactionDocumentKind.Annex) return [(int)ТипыДокументов.Приложение_к_договору];
+        if (kind == TransactionDocumentKind.Basis)
+        {
+            if (transactionTypeId == (int)ТипыТранзакций.Оплата)
+                return [(int)ТипыДокументов.СЗ1, (int)ТипыДокументов.СЗ2, (int)ТипыДокументов.СЗ3,
+                    (int)ТипыДокументов.СЗ4, (int)ТипыДокументов.СЗ5];
+            if (transactionTypeId == (int)ТипыТранзакций.Реализация) return [(int)ТипыДокументов.СЗ_отгрузка];
+            return [];
+        }
+        if (transactionTypeId == (int)ТипыТранзакций.Оплата)
+            return [(int)ТипыДокументов.Выписка, (int)ТипыДокументов.Платёжное_поручение,
+                (int)ТипыДокументов.SWIFT, (int)ТипыДокументов.Мемориальный_ордер];
+        if (transactionTypeId == (int)ТипыТранзакций.Реализация)
+            return [(int)ТипыДокументов.ТТН, (int)ТипыДокументов.Акт_услуг];
+        return [];
+    }
+
+    /// <summary>Возвращает URL создания только для единственного фиксированного типа с явной формой.</summary>
+    public static async Task<string?> CreateAddressAsync(DbManager documents, TransactionDocumentKind kind,
+        int? transactionTypeId, CancellationToken token = default)
+    {
+        if (FixedTypes(kind, transactionTypeId) is not [int typeId]) return null;
+        var rows = await documents.QueryRequiredAsync<string>(SQLQueries.SELECT_АдресСозданияДокументаФинансовойОперации,
+            new { Id = typeId }, token);
+        return rows.SingleOrDefault()?.Trim() is { Length: > 0 } url ? url : null;
+    }
+
     /// <summary>Выполняет поиск или восстановление по ID с одинаковым контекстом.</summary>
     public static async Task<IReadOnlyList<TransactionDocumentLookup>> SearchAsync(DbManager documents,
         TransactionDocumentScope scope, string? search, int id, int limitPlusOne, CancellationToken token = default)
@@ -87,7 +118,13 @@ public static class TransactionDocuments
                 scope.TransactionTypeId,
                 Kind = (int)scope.Kind,
                 RequireCompleted = completed ? 1 : 0,
-                LimitPlusOne = limitPlusOne
+                LimitPlusOne = limitPlusOne,
+                BasisTypeIds = FixedTypes(TransactionDocumentKind.Basis, scope.TransactionTypeId),
+                ProofTypeIds = FixedTypes(TransactionDocumentKind.Proof, scope.TransactionTypeId),
+                ContractRootTypeId = (int)ТипыДокументов.Договор,
+                AnnexTypeId = (int)ТипыДокументов.Приложение_к_договору,
+                PaymentTransactionTypeId = (int)ТипыТранзакций.Оплата,
+                RealizationTransactionTypeId = (int)ТипыТранзакций.Реализация
             }, token);
         token.ThrowIfCancellationRequested();
         return rows.ToArray();

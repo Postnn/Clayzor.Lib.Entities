@@ -23,9 +23,19 @@ public class TransactionDirectory
         if (proofId <= 0) throw new FormatException("Некорректный код подтверждения.");
         if (!(await AccessAsync(documents, users, windowsPrincipal, cancellationToken)).CanBrowse)
             throw new UnauthorizedAccessException("Нет доступа к финансовым операциям.");
-        var rows = await documents.QueryRequiredAsync<FinancialTransaction>(SQLQueries.SELECT_ФинансовыеОперации +
-            " WHERE КодДокументаПодтверждения=@Id ORDER BY КодТранзакции", new { Id = proofId }, cancellationToken);
+        var rows = await documents.QueryRequiredAsync<FinancialTransaction>(SQLQueries.SELECT_ФинансовыеОперацииПоПодтверждению,
+            new { Id = proofId }, cancellationToken);
         return rows.ToArray();
+    }
+
+    /// <summary>Читает существующую операцию для уже подтверждённого сотрудника и свежего снимка прав.</summary>
+    public virtual async Task<FinancialTransaction?> GetAsync(DbManager documents, Employee current,
+        TransactionAccess access, int id, CancellationToken cancellationToken = default)
+    {
+        if (current.Id <= 0 || id <= 0 || !access.CanBrowse) return null;
+        var rows = await documents.QueryRequiredAsync<FinancialTransaction>(
+            SQLQueries.SELECT_ФинансоваяОперацияПоИд, new { Id = id }, cancellationToken);
+        return rows.SingleOrDefault();
     }
 
     /// <summary>Читает конкретную операцию только при доступном представлении и текущей идентичности.</summary>
@@ -38,7 +48,7 @@ public class TransactionDirectory
         if (!access.CanBrowse)
             throw new UnauthorizedAccessException("Нет доступа к финансовым операциям.");
         var rows = await documents.QueryRequiredAsync<FinancialTransaction>(
-            SQLQueries.SELECT_ФинансовыеОперации + " WHERE КодТранзакции=@Id", new { Id = id }, cancellationToken);
+            SQLQueries.SELECT_ФинансоваяОперацияПоИд, new { Id = id }, cancellationToken);
         return rows.SingleOrDefault() ??
             throw new FormatException("Финансовая операция недоступна или не существует.");
     }

@@ -55,6 +55,7 @@ public sealed class TransactionSearchDirectory
                 throw new FormatException("Количество найденных записей больше 10000. Уточните запрос.");
             var totals = (await reader.ReadAsync<TransactionCurrencyTotal>()).ToArray();
             var rows = (await reader.ReadAsync<TransactionSearchRow>()).ToArray();
+            MaskProjects(access, rows);
             return new TransactionSearchPage { Rows = rows, Total = total, Totals = totals };
         });
     }
@@ -72,7 +73,9 @@ public sealed class TransactionSearchDirectory
         if (groupFields is { Count: > 0 })
             order = string.Join(",", groupFields.Select(x => TransactionFilter.FieldSql(x) + " ASC")) + "," + order;
         var sql = $"SELECT * FROM ({SQLQueries.SELECT_ФинансовыеОперацииПоиск}) _src{(string.IsNullOrWhiteSpace(where) ? "" : " WHERE " + where)} ORDER BY {order}";
-        return (await documents.QueryRequiredAsync<TransactionSearchRow>(sql, args, cancellationToken)).ToArray();
+        var rows = (await documents.QueryRequiredAsync<TransactionSearchRow>(sql, args, cancellationToken)).ToArray();
+        MaskProjects(access, rows);
+        return rows;
     }
 
     /// <summary>Вычисляет группы и денежные итоги до пагинации.</summary>
@@ -84,6 +87,9 @@ public sealed class TransactionSearchDirectory
             throw new FormatException("Недопустимые колонки группировки.");
         var access = await TransactionAccess.ReadAsync(documents, currentUser, cancellationToken);
         if (!access.CanBrowse) throw new UnauthorizedAccessException("Нет доступа к финансовым операциям.");
+        if (!access.CanUseProjects && fields.Any(x => x is TransactionFilterField.ProjectBeforeId or
+            TransactionFilterField.ProjectAfterId or TransactionFilterField.ProjectBeforeName or TransactionFilterField.ProjectAfterName))
+            throw new UnauthorizedAccessException("Группировка по бизнес-проектам недоступна.");
         var args = new DynamicParameters();
         var where = BuildRoot(filter, searchText, args);
         var names = fields.Select(TransactionFilter.FieldSql).ToArray();
@@ -135,7 +141,9 @@ public sealed class TransactionSearchDirectory
                 {(string.IsNullOrWhiteSpace(where) ? "" : " WHERE " + where)}
             ) _p WHERE _rn BETWEEN @__start AND @__end ORDER BY _rn
             """;
-        return (await documents.QueryRequiredAsync<TransactionSearchRow>(sql, args, cancellationToken)).ToArray();
+        var rows = (await documents.QueryRequiredAsync<TransactionSearchRow>(sql, args, cancellationToken)).ToArray();
+        MaskProjects(access, rows);
+        return rows;
     }
 
     private static string? BuildRoot(TransactionFilterNode? filter, string? searchText, DynamicParameters args)
@@ -174,6 +182,9 @@ public sealed class TransactionSearchDirectory
         if (limit < 1) throw new FormatException("Неверный лимит уникальных значений.");
         var access = await TransactionAccess.ReadAsync(documents, currentUser, cancellationToken);
         if (!access.CanBrowse) throw new UnauthorizedAccessException("Нет доступа к финансовым операциям.");
+        if (!access.CanUseProjects && field is TransactionFilterField.ProjectBeforeId or TransactionFilterField.ProjectAfterId or
+            TransactionFilterField.ProjectBeforeName or TransactionFilterField.ProjectAfterName)
+            throw new UnauthorizedAccessException("Значения бизнес-проектов недоступны.");
         var root = filter;
         if (!string.IsNullOrEmpty(searchText))
         {
@@ -190,6 +201,18 @@ public sealed class TransactionSearchDirectory
         var nonblank = rows.Where(x => x is not null && x as string != "").ToArray();
         return (nonblank.Length > limit ? [] : nonblank.Take(limit).ToArray(), nonblank.Length > limit,
             rows.Any(x => x is null || x as string == ""), nonblank.Length);
+    }
+
+    private static void MaskProjects(TransactionAccess access, IEnumerable<TransactionSearchRow> rows)
+    {
+        if (access.CanUseProjects) return;
+        foreach (var row in rows)
+        {
+            row.ProjectBeforeId = null;
+            row.ProjectAfterId = null;
+            row.ProjectBeforeName = null;
+            row.ProjectAfterName = null;
+        }
     }
 
     private static string OrderBy(IReadOnlyList<TransactionSort> sort)

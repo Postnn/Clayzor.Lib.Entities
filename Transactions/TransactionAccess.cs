@@ -42,6 +42,26 @@ public sealed record TransactionAccess
         _ => false
     };
 
+    /// <summary>Проверяет глобальную роль либо её назначение хотя бы одной из исходных или новых сторон.</summary>
+    public bool CanWriteGroup(Employee currentUser, int? group, FinancialTransaction? original,
+        FinancialTransaction? target)
+    {
+        var role = group switch
+        {
+            1 => Роли.Финансист_платежей,
+            2 => Роли.Финансист_реализации,
+            3 => Роли.Финансист_кассы,
+            _ => (Роли)0
+        };
+        if (group is not (1 or 2 or 3)) return false;
+        if (currentUser.HasRole(role, EmployeeRoleScope.Global)) return true;
+        return (original is null || InScope(original)) && InScope(target);
+
+        bool InScope(FinancialTransaction? row) => row is not null &&
+            new[] { row.PersonBeforeId, row.PersonAfterId }.Where(x => x is > 0).Select(x => x!.Value).Distinct()
+                .Any(personId => currentUser.HasRole(role, EmployeeRoleScope.PersonOnly, personId));
+    }
+
     /// <summary>Формирует права из свежего Employee и фактических разрешений представления.</summary>
     public static async Task<TransactionAccess> ReadAsync(DbManager documents, Employee currentUser, CancellationToken cancellationToken)
     {

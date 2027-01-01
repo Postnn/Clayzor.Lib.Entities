@@ -83,13 +83,13 @@ public static partial class TransactionFill
         int? contractType = null;
         if (payment.Contract is int contract)
             contractType = (await documents.QueryRequiredAsync<int>(
-                "SELECT КодТипаДокумента FROM dbo.vwДокументы WHERE КодДокумента=@Id",
+                SQLQueries.SELECT_ТипИсточникаФинансовойОперации,
                 new { Id = contract }, token)).SingleOrDefault();
         if (payment.Contract.HasValue && contractType is null)
             throw new FormatException("Договор источника недоступен.");
         var ids = new[] { before, after }.Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToArray();
         var banks = (await people.QueryRequiredAsync<PaymentBankRow>(
-            "SELECT КодЛица AS Id,CONVERT(bit,CASE WHEN БИК<>'' OR SWIFT<>'' THEN 1 ELSE 0 END) AS Bank FROM dbo.vwЛица WHERE КодЛица IN @Ids",
+            SQLQueries.SELECT_БанкиЛицПлатежаФинансовойОперации,
             new { Ids = ids }, token)).ToArray();
         if (ids.Any(id => !banks.Any(x => x.Id == id)))
             throw new FormatException("Лицо источника недоступно.");
@@ -171,7 +171,7 @@ public static partial class TransactionFill
                 Quantity = difference,
                 Amount = RateAmount(difference, source),
                 StoreBeforeId = main.StoreBeforeId,
-                StoreAfterId = -3,
+                StoreAfterId = (int)Склады.Потери,
                 ProjectAfterId = null,
                 BasisDocumentId = main.BasisDocumentId,
                 ProofDocumentId = main.ProofDocumentId,
@@ -222,9 +222,9 @@ public static partial class TransactionFill
                     source.ReceivedDate, token, allowEmptyCentralBankCode: false)
                 : await TransactionConversion.ToRubAsync(resources, 1, source.CurrencyId, source.CurrencyId,
                     extra.Amount, extra.Date, token);
-            main.StoreAfterId = -1;
+            main.StoreAfterId = (int)Склады.Деньги_в_пути;
             main.PersonAfterId = main.PersonBeforeId;
-            extra.StoreBeforeId = -1;
+            extra.StoreBeforeId = (int)Склады.Деньги_в_пути;
             extra.PersonBeforeId = main.PersonBeforeId;
             main.ProjectAfterId = main.ProjectBeforeId;
             extra.ProjectBeforeId = main.ProjectAfterId;

@@ -31,8 +31,9 @@ public static partial class TransactionFill
         var stamps = new Dictionary<int, DateTime>();
         ServiceLineSource[] previous = [];
         ServiceLineSource[] previousGoods = [];
-        foreach (var documentId in chain.Ids)
+        for (var documentIndex = 0; documentIndex < chain.Ids.Count; documentIndex++)
         {
+            var documentId = chain.Ids[documentIndex];
             var source = await ReadSource(documents, documentId, token);
             if (source.Header.ChangedAt is not DateTime stamp)
                 throw new FormatException("У исходного документа нет версии.");
@@ -40,7 +41,7 @@ public static partial class TransactionFill
             var service = await ServiceSource(documents, people, source, token);
             service = service with
             {
-                Correcting = previous.Length > 0 || previousGoods.Length > 0,
+                Correcting = documentIndex > 0,
                 OriginalLines = previous,
                 OriginalGoods = previousGoods
             };
@@ -74,7 +75,7 @@ public static partial class TransactionFill
             .Select(x => (int?)x.BasisId).FirstOrDefault();
         var annex = source.Links.Where(x => x.ChildId == source.Id && x.FieldId == annexField &&
             x.BasisType == (int)ТипыДокументов.Приложение_к_договору).Select(x => (int?)x.BasisId).FirstOrDefault();
-        SourceSnapshot? agreement = contract is int id ? await ReadSource(documents, id, token) : null;
+        SourceSnapshot? agreement = contract is int id ? await ReadAgreement(documents, id, token) : null;
         var performer = source.Int(invoice ? 589 : 582);
         var customer = source.Int(invoice ? 590 : 583);
         return new()

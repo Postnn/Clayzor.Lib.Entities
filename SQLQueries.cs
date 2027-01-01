@@ -38,6 +38,14 @@ public static class SQLQueries
         FROM dbo.vwТранзакции
         """;
 
+    /// <summary>Чтение финансовой операции по постоянному коду.</summary>
+    public const string SELECT_ФинансоваяОперацияПоИд = SELECT_ФинансовыеОперации +
+        " WHERE КодТранзакции=@Id";
+
+    /// <summary>Чтение всех операций одного подтверждения в стабильном порядке.</summary>
+    public const string SELECT_ФинансовыеОперацииПоПодтверждению = SELECT_ФинансовыеОперации +
+        " WHERE КодДокументаПодтверждения=@Id ORDER BY КодТранзакции";
+
     /// <summary>Конкретный существующий тип операции и его группа.</summary>
     public const string SELECT_ТипФинансовойОперации = """
         SELECT КодТипаТранзакции AS Id, -- конкретный тип
@@ -217,17 +225,27 @@ public static class SQLQueries
         """;
 
     /// <summary>Фактический тип доступного источника.</summary>
-    public const string SELECT_ТипИсточникаФинансовойОперации =
-        "SELECT КодТипаДокумента FROM dbo.vwДокументы WHERE КодДокумента=@Id";
+    public const string SELECT_ТипИсточникаФинансовойОперации = """
+        SELECT КодТипаДокумента -- код фактического типа документа
+        FROM dbo.vwДокументы WHERE КодДокумента=@Id
+        """;
+
+    /// <summary>Признаки банка у фактических лиц платёжного документа.</summary>
+    public const string SELECT_БанкиЛицПлатежаФинансовойОперации = """
+        SELECT КодЛица AS Id, -- код лица
+               CONVERT(bit,CASE WHEN БИК<>'' OR SWIFT<>'' THEN 1 ELSE 0 END) AS Bank -- есть БИК или SWIFT
+        FROM dbo.vwЛица WHERE КодЛица IN @Ids
+        """;
 
     /// <summary>Шапка источника finop и признак наследования от договора 2039.</summary>
     public const string SELECT_ШапкаИсточникаФинансовойОперации = """
         SELECT d.КодДокумента AS Id,d.КодТипаДокумента AS TypeId,d.ДатаДокумента AS Date,
-               d.Описание AS Description,d.Изменено AS ChangedAt,
+               d.Описание AS Description,
                CONVERT(bit,CASE WHEN EXISTS (SELECT 1 FROM dbo.ТипыДокументов t
                    JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=2039
                    WHERE t.КодТипаДокумента=d.КодТипаДокумента AND root.L<=t.L AND root.R>=t.R)
-                   THEN 1 ELSE 0 END) AS IsContract
+                   THEN 1 ELSE 0 END) AS IsContract,
+               d.Изменено AS ChangedAt
         FROM dbo.vwДокументы d WHERE d.КодДокумента=@Id
         """;
 
@@ -260,9 +278,22 @@ public static class SQLQueries
         ORDER BY s.КодСвязиДокументов
         """;
 
+    /// <summary>Блокируемый полный состав операций одного документа корректировочной цепочки.</summary>
+    public static readonly string SELECT_СтрокиЗаменыФинансовыхОпераций =
+        SELECT_ФинансовыеОперации.Replace("FROM dbo.vwТранзакции",
+            "FROM dbo.vwТранзакции WITH(UPDLOCK,HOLDLOCK)", StringComparison.Ordinal) +
+        " WHERE КодДокументаПодтверждения=@ProofId ORDER BY КодТранзакции";
+
     /// <summary>Коды операций с тем же подтверждением, исключая текущий редактор.</summary>
     public const string SELECT_ДубликатыФинансовойОперации = """
         SELECT КодТранзакции FROM dbo.vwТранзакции
+        WHERE КодДокументаПодтверждения=@DocumentId AND КодТранзакции<>@ExcludeId
+        ORDER BY КодТранзакции
+        """;
+
+    /// <summary>Блокируемая проверка дубля внутри финансовой транзакции.</summary>
+    public const string SELECT_ДубликатыФинансовойОперацииДляЗаписи = """
+        SELECT КодТранзакции FROM dbo.vwТранзакции WITH(UPDLOCK,HOLDLOCK)
         WHERE КодДокументаПодтверждения=@DocumentId AND КодТранзакции<>@ExcludeId
         ORDER BY КодТранзакции
         """;
@@ -292,22 +323,24 @@ public static class SQLQueries
                WHERE p.КодДокумента=d.КодДокумента AND p.КодЛица=@PersonAfterId))
           AND (@RequireCompleted=0 OR EXISTS (SELECT 1 FROM dbo.ПодписиДокументов s
                WHERE s.КодДокумента=d.КодДокумента AND s.ТипПодписи=1 AND s.КодИзображенияДокумента IS NULL))
-          AND (@Kind<>1 OR
-               @TransactionTypeId=1 AND d.КодТипаДокумента IN (2294,2327,2295,2328,2329) OR
-               @TransactionTypeId=12 AND d.КодТипаДокумента=2296 OR
-               @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (1,12))
-          AND (@Kind<>2 OR
-               @TransactionTypeId=1 AND d.КодТипаДокумента IN (2098,2066,2259,2339) OR
-               @TransactionTypeId=12 AND d.КодТипаДокумента IN (2145,2078) OR
-               @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (1,12))
+          AND (@Kind<>1 OR @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (@PaymentTransactionTypeId,@RealizationTransactionTypeId) OR
+               d.КодТипаДокумента IN @BasisTypeIds)
+          AND (@Kind<>2 OR @TransactionTypeId IS NULL OR @TransactionTypeId NOT IN (@PaymentTransactionTypeId,@RealizationTransactionTypeId) OR
+               d.КодТипаДокумента IN @ProofTypeIds)
           AND (@Kind<>3 OR EXISTS (SELECT 1 FROM dbo.ТипыДокументов selectedType
-               JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=2039
+               JOIN dbo.ТипыДокументов root ON root.КодТипаДокумента=@ContractRootTypeId
                WHERE selectedType.КодТипаДокумента=d.КодТипаДокумента
                  AND root.L<=selectedType.L AND root.R>=selectedType.R))
-          AND (@Kind<>4 OR d.КодТипаДокумента=2324)
+          AND (@Kind<>4 OR d.КодТипаДокумента=@AnnexTypeId)
           AND (@Kind<>4 OR @ContractDocumentId IS NULL OR EXISTS (SELECT 1 FROM dbo.vwСвязиДокументов link
                WHERE link.КодДокументаОснования=@ContractDocumentId AND link.КодДокументаВытекающего=d.КодДокумента))
         ORDER BY d.ДатаДокумента DESC,d.КодДокумента DESC
+        """;
+
+    /// <summary>Адрес создания единственного фиксированного типа документа finop.</summary>
+    public const string SELECT_АдресСозданияДокументаФинансовойОперации = """
+        SELECT URL -- адрес формы создания из ТипыДокументов
+        FROM dbo.ТипыДокументов WHERE КодТипаДокумента=@Id
         """;
 
     /// <summary>Склады finop с независимыми распорядителем, хранителем, периодом и иерархией ресурса.</summary>
@@ -337,6 +370,21 @@ public static class SQLQueries
           AND (s.КодХранителя IS NULL OR EXISTS (SELECT 1 FROM dbo.fn_ДействующиеЛица(@Day) a
                WHERE a.КодЛица=s.КодХранителя))
         ORDER BY s.Склад,s.КодСклада
+        """;
+
+    /// <summary>Участники договора и назначенные им склады для обмена сторон finop.</summary>
+    public const string SELECT_СтороныИСкладыДоговораФинансовойОперации = """
+        SELECT КодЛица1 AS Person1, -- участник 1
+               КодЛица2 AS Person2, -- участник 2
+               КодЛица3 AS Person3, -- участник 3
+               КодЛица4 AS Person4, -- участник 4
+               КодЛица5 AS Person5, -- участник 5
+               КодЛица6 AS Person6, -- участник 6
+               КодСклада1 AS Store1, -- склад участника 1
+               КодСклада2 AS Store2, -- склад участника 2
+               КодСклада3 AS Store3, -- склад участника 3
+               КодСклада4 AS Store4 -- склад участника 4
+        FROM dbo.vwДокументыДанные WHERE КодДокумента=@Id
         """;
 
     /// <summary>Проект выбранного лица для каскада finop.</summary>
