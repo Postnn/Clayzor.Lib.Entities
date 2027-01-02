@@ -39,6 +39,8 @@ public sealed record TransactionFillResult
 {
     /// <summary>Есть активный перенесённый заполнитель.</summary>
     public bool Applied { get; init; }
+    /// <summary>Есть обработчик, который обязан вычислить полный набор.</summary>
+    public bool HasAutoFill { get; init; }
     /// <summary>Новый независимый снимок модели.</summary>
     public FinancialTransaction Model { get; init; } = new();
     /// <summary>Причина, по которой набор требует отдельного согласованного обработчика.</summary>
@@ -164,6 +166,9 @@ public static partial class TransactionFill
         return new()
         {
             Applied = applied,
+            HasAutoFill = source.TypeId == (int)ТипыДокументов.СЗ1 || source.TypeId == (int)ТипыДокументов.Приложение_к_договору ||
+                source.TypeId is (int)ТипыДокументов.Акт_услуг or (int)ТипыДокументов.ТТН || IsAdditional(source.TypeId) ||
+                IsPayment(source.TypeId) || source.IsContract,
             Model = target,
             Operations = applied ? operations.Count == 0 ? [target] : operations : [],
             PrimaryOperationIndex = (source.TypeId is (int)ТипыДокументов.Акт_услуг or (int)ТипыДокументов.ТТН ||

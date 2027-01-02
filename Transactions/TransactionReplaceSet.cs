@@ -92,9 +92,9 @@ public sealed partial class TransactionWriteCoordinator
                         cancellationToken)).Where(x => !replacedIds.Contains(x)).ToArray();
                     if (existing.Length > 0) duplicates.Add(documentId, existing);
                 }
-                var tokens = duplicates.Select(x => TransactionDuplicateConfirmationRequiredException.CompositionToken(
-                    x.Key, x.Value)).ToHashSet();
-                if (tokens.Count > 0 && !(acknowledgedDuplicates ?? []).ToHashSet().SetEquals(tokens))
+                var acknowledged = acknowledgedDuplicates ?? [];
+                if (duplicates.Any(x => !acknowledged.Contains(
+                    TransactionDuplicateConfirmationRequiredException.CompositionToken(x.Key, x.Value))))
                     throw new TransactionDuplicateConfirmationRequiredException(duplicates);
                 foreach (var stamp in sourceStamps ?? new Dictionary<int, DateTime>())
                 {
@@ -106,21 +106,18 @@ public sealed partial class TransactionWriteCoordinator
                         return new() { Status = TransactionWriteStatus.Conflict };
                     }
                 }
-                if (originals.Count > 0)
+                var actual = new List<FinancialTransaction>();
+                var proofIds = sourceStamps is { Count: > 0 }
+                    ? sourceStamps.Keys
+                    : originals.Concat(rows).Select(x => x.ProofDocumentId).OfType<int>().Distinct();
+                foreach (var proofId in proofIds.Order())
+                    actual.AddRange(await connection.QueryAsync<FinancialTransaction>(Command(
+                        SQLQueries.SELECT_СтрокиЗаменыФинансовыхОпераций, new { ProofId = proofId },
+                        transaction, cancellationToken)));
+                if (!actual.Select(x => x.Id).ToHashSet().SetEquals(originals.Select(x => x.Id)))
                 {
-                    var actual = new List<FinancialTransaction>();
-                    var proofIds = sourceStamps is { Count: > 0 }
-                        ? sourceStamps.Keys
-                        : originals.Select(x => x.ProofDocumentId!.Value).Distinct();
-                    foreach (var proofId in proofIds.Order())
-                        actual.AddRange(await connection.QueryAsync<FinancialTransaction>(Command(
-                            SQLQueries.SELECT_СтрокиЗаменыФинансовыхОпераций, new { ProofId = proofId },
-                            transaction, cancellationToken)));
-                    if (actual.Select(x => x.Id).ToHashSet().SetEquals(originals.Select(x => x.Id)) == false)
-                    {
-                        await RollbackAsync(transaction);
-                        return new() { Status = TransactionWriteStatus.Conflict };
-                    }
+                    await RollbackAsync(transaction);
+                    return new() { Status = TransactionWriteStatus.Conflict };
                 }
                 foreach (var original in originals)
                 {
@@ -174,7 +171,7 @@ public sealed partial class TransactionWriteCoordinator
             {
                 var result = new List<FinancialTransaction>();
                 foreach (var id in ids)
-                    result.Add(await ReadAsync(connection, null, current.Id, id, false, cancellationToken) ??
+                    result.Add(await ReadAsync(connection, null, current.Id, id, false, CancellationToken.None) ??
                         throw new InvalidOperationException("Не удалось перечитать новую строку."));
                 return new() { Status = TransactionWriteStatus.Saved, Ids = ids, Rows = result };
             }

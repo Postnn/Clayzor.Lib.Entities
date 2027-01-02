@@ -111,9 +111,9 @@ public sealed partial class TransactionWriteCoordinator
                         cancellationToken);
                     if (existing.Count > 0) duplicates.Add(documentId, existing);
                 }
-                var tokens = duplicates.Select(x => TransactionDuplicateConfirmationRequiredException.CompositionToken(
-                    x.Key, x.Value)).ToHashSet();
-                if (tokens.Count > 0 && !(acknowledgedDuplicates ?? []).ToHashSet().SetEquals(tokens))
+                var acknowledged = acknowledgedDuplicates ?? [];
+                if (duplicates.Any(x => !acknowledged.Contains(
+                    TransactionDuplicateConfirmationRequiredException.CompositionToken(x.Key, x.Value))))
                     throw new TransactionDuplicateConfirmationRequiredException(duplicates);
                 foreach (var value in rows)
                 {
@@ -147,7 +147,7 @@ public sealed partial class TransactionWriteCoordinator
             {
                 var result = new List<FinancialTransaction>();
                 foreach (var id in ids)
-                    result.Add(await ReadAsync(connection, null, current.Id,id, false, cancellationToken) ??
+                    result.Add(await ReadAsync(connection, null, current.Id,id, false, CancellationToken.None) ??
                         throw new InvalidOperationException("Не удалось перечитать строку набора."));
                 return new() { Status = TransactionWriteStatus.Saved, Ids = ids, Rows = result };
             }

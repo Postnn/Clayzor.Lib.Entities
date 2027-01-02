@@ -88,6 +88,9 @@ public sealed class TransactionSearchRow : Entity
     /// <summary>Подпись приложения.</summary>
     public string AnnexDocumentText { get; set; } = "";
 
+    /// <summary>Создаёт независимую копию строки для безопасной выгрузки.</summary>
+    public TransactionSearchRow Clone() => (TransactionSearchRow)MemberwiseClone();
+
     /// <inheritdoc />
     protected override string SelectSql => throw new NotSupportedException();
     /// <inheritdoc />

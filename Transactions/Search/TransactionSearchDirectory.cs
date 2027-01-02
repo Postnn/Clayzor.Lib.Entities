@@ -203,7 +203,8 @@ public sealed class TransactionSearchDirectory
             rows.Any(x => x is null || x as string == ""), nonblank.Length);
     }
 
-    private static void MaskProjects(TransactionAccess access, IEnumerable<TransactionSearchRow> rows)
+    /// <summary>Очищает проектные реквизиты в уже материализованных строках при отзыве доступа к проектам.</summary>
+    public static void MaskProjects(TransactionAccess access, IEnumerable<TransactionSearchRow> rows)
     {
         if (access.CanUseProjects) return;
         foreach (var row in rows)

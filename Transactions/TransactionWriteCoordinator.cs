@@ -130,7 +130,7 @@ public sealed partial class TransactionWriteCoordinator
         if (!access.CanWriteGroup(current, type.GroupId, original, target))
             throw new UnauthorizedAccessException("Тип вне области текущей роли.");
         target.GroupId = type.GroupId;
-        NormalizeForSave(target, preserveDocumentCalculation);
+        NormalizeForSave(target, preserveDocumentCalculation, original);
         await ValidateChangedPersonsAsync(people, original, target, cancellationToken);
         await ValidateChangedDocumentsAsync(documents, original, target, cancellationToken);
         await ValidateChangedStoresAsync(people, original, target, cancellationToken, preserveDocumentCalculation);
@@ -157,13 +157,24 @@ public sealed partial class TransactionWriteCoordinator
         BusinessFields.Any(field => !Equals(field.Read(original), field.Read(current)));
 
     /// <summary>Применяет только подтверждённые правила ручной записи.</summary>
-    public static void NormalizeForSave(FinancialTransaction target, bool preserveDocumentCalculation = false)
+    public static void NormalizeForSave(FinancialTransaction target, bool preserveDocumentCalculation = false,
+        FinancialTransaction? original = null)
     {
         target.Description ??= "";
         if (!preserveDocumentCalculation && target.TypeId is 1 or 61 or 62 or 63)
         {
-            target.ResourceId = target.CurrencyId;
-            target.Quantity = target.Amount;
+            if (original is not null && original.TypeId == target.TypeId && original.Amount == target.Amount &&
+                original.CurrencyId == target.CurrencyId && (preserveDocumentCalculation ||
+                original.ResourceId == target.ResourceId && original.Quantity == target.Quantity))
+            {
+                target.ResourceId = original.ResourceId;
+                target.Quantity = original.Quantity;
+            }
+            else
+            {
+                target.ResourceId = target.CurrencyId;
+                target.Quantity = target.Amount;
+            }
         }
         if (target.CurrencyId == (int)Валюты.Рубль) target.AmountRub = target.Amount;
     }
@@ -219,7 +230,7 @@ public sealed partial class TransactionWriteCoordinator
         target.Id = creating ? 0 : original!.Id;
         target.ChangedBy = current.Id;
         target.ChangedAt = null;
-        NormalizeForSave(target, preserveDocumentCalculation);
+        NormalizeForSave(target, preserveDocumentCalculation, original);
         if (Validate(target) is { Count: > 0 } errors) throw new FormatException(string.Join("\n", errors));
         var warnings = Warnings(target);
         if (warnings.Count > 0 && !(acknowledgedWarnings ?? []).ToHashSet().SetEquals(warnings))
@@ -300,7 +311,7 @@ public sealed partial class TransactionWriteCoordinator
             catch (Exception error) { throw new TransactionCommitUnknownException(result.Id, creating, error); }
             try
             {
-                var saved = await ReadAsync(connection, null, current.Id,result.Id, false, cancellationToken);
+                var saved = await ReadAsync(connection, null, current.Id,result.Id, false, CancellationToken.None);
                 return saved is null ? result with { Status = TransactionWriteStatus.ReadFailed } : result with { Transaction = saved };
             }
             catch (Exception)
